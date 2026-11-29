@@ -1,25 +1,30 @@
 name: Release Build
 
+# 只接受显式发版：推送 v* 标签才会构建 Release；普通分支提交不会触发。
+# workflow_dispatch 仅用于手动补发当前 APP_VERSION。
 on:
   push:
-    branches: [main]
+    tags:
+      - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   release:
-    if: ${{ contains(github.event.head_commit.message, '[release]') }}
     runs-on: windows-latest
     timeout-minutes: 45
 
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
@@ -45,7 +50,15 @@ jobs:
         id: version
         shell: pwsh
         run: |
-          $version = python -c "from imgvault import APP_VERSION; print(APP_VERSION)"
+          $appVersion = python -c "from imgvault import APP_VERSION; print(APP_VERSION)"
+          if ("${{ github.ref_type }}" -eq "tag") {
+            $version = "${{ github.ref_name }}" -replace "^v", ""
+            if ($version -ne $appVersion) {
+              throw "Tag ${{ github.ref_name }} does not match APP_VERSION $appVersion"
+            }
+          } else {
+            $version = $appVersion
+          }
           $parts = $version.Split(".")
           while ($parts.Count -lt 4) { $parts += "0" }
           $fileVersion = ($parts[0..3] -join ".")

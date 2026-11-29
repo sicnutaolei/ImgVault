@@ -92,20 +92,22 @@ build.bat
 
 ## 发版约定
 
-GitHub Actions 只在 **提交信息明确包含 `[release]`** 时自动构建并发布：
+GitHub Actions 只在 **推送 `v*` 标签** 时自动构建并发布；普通分支提交不会触发：
 
 ```text
-chore(release): 1.1.0 [release]
+git tag v1.2.0
+git push origin v1.2.0
 ```
 
 工作流会：
 
 1. 运行测试；
-2. 使用 Nuitka 构建 Windows standalone；
-3. 打包 `ImgVault-<version>-win64.zip` 与 SHA-256；
-4. 创建 GitHub Release 与 `v<version>` 标签。
+2. 校验标签与 `imgvault/__init__.py` 的 `APP_VERSION` 一致；
+3. 使用 Nuitka 构建 Windows standalone；
+4. 打包 `ImgVault-<version>-win64.zip` 与 SHA-256；
+5. 创建 GitHub Release。
 
-普通提交（不含 `[release]`）只推送代码，不会触发构建。
+也支持在 Actions 页面手动 `workflow_dispatch` 补发当前版本。发版前请先提交并推送版本号变更。
 
 ## 文档
 
