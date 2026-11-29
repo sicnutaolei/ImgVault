@@ -111,6 +111,7 @@ chore(release): 1.1.0 [release]
 - [软件现状.md](软件现状.md)
 - [开发计划.md](开发计划.md)
 - [聚合图库架构方案.md](聚合图库架构方案.md)
+- [CHANGELOG.md](CHANGELOG.md)
 - [BUILD.md](BUILD.md)
 
 ## 当前状态
