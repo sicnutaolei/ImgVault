@@ -147,7 +147,7 @@ class _GroupCard(Card):
             thumb = ImageThumb(QSize(*THUMB_BOX))
             thumb.setToolTip(asset.rel_path)
             thumb.set_image(
-                self.page.preview_path(asset),
+                self.page.thumbnail_path(asset),
                 self._short_kind(asset),
             )
             thumb.clicked.connect(lambda asset_id=asset.id: self.select(asset_id))
@@ -402,15 +402,13 @@ class GroupPage(QWidget):
     def remember_selection(self, group_id: int, asset_id: int) -> None:
         self._selection[group_id] = asset_id
 
-    def preview_path(self, asset: AssetRow) -> str:
+    def thumbnail_path(self, asset: AssetRow) -> str:
         if asset.thumb_path and os.path.isfile(asset.thumb_path):
             return asset.thumb_path
-        root = getattr(self.main, "root", "")
-        if root and asset.rel_path:
-            candidate = compressed_root(root) / asset.rel_path
-            if candidate.is_file():
-                return str(candidate)
         return ""
+
+    def preview_path(self, asset: AssetRow) -> str:
+        return self.thumbnail_path(asset)
 
     def full_path(self, asset: AssetRow) -> str:
         root = getattr(self.main, "root", "")
@@ -418,7 +416,7 @@ class GroupPage(QWidget):
             candidate = compressed_root(root) / asset.rel_path
             if candidate.is_file():
                 return str(candidate)
-        return self.preview_path(asset)
+        return self.thumbnail_path(asset)
 
     def _clear(self) -> None:
         while self.list_layout.count():

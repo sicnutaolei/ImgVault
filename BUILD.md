@@ -1,8 +1,8 @@
-# ImgVault 打包与分发
+# 图匣 ImgVault 打包与分发
 
 ## 产物
 
-`build.bat` 使用 Nuitka 的 standalone 模式编译：
+`build.bat` 使用 Nuitka 的 standalone 模式编译，当前目标版本为 1.1.0（文件版本 1.1.0.0）：
 
 ```
 dist\ImgVault.dist\
@@ -36,6 +36,23 @@ build.bat
 `build.bat` 会把 `ziglang` 加入 `PATH` 并自动下载/缓存 Zig 编译器；仓库里没有
 MSVC 时也可构建。首次构建约 1 分钟，之后走 Nuitka 缓存会更快。
 
+## GitHub Actions 发版
+
+工作流：`.github/workflows/release.yml`
+
+- 只在推送到 `main` 且提交信息包含 `[release]` 时执行；
+- 依次运行测试、Nuitka standalone 构建、zip + SHA-256 打包、创建 `v<version>` Release；
+- 普通提交不会构建，只会产生一个 skipped 运行；
+- 版本号取自 `imgvault/__init__.py` 的 `APP_VERSION`，发版前必须同步更新；
+- 示例提交信息：
+
+```text
+chore(release): 1.1.0 [release]
+```
+
+发布产物：`ImgVault-<version>-win64.zip` 与 `.sha256`，目标机器解压后运行
+`ImgVault.exe`（整个目录一起分发）。
+
 ## 运行与日志
 
 - 主程序为无控制台窗口模式，错误写入 `%LOCALAPPDATA%\ImgVault\logs\imgvault.log`。
@@ -47,3 +64,4 @@ MSVC 时也可构建。首次构建约 1 分钟，之后走 Nuitka 缓存会更�
 - 用同一 Nuitka 工具链编译的验证程序在 **windowed + 多进程** 模式下跑通完整管线：
   3 张成功、1 张 alias、1 张失败、1 个相似组、1 个 delta 资产（节省 43,259 字节），
   全部资产验证通过，delta 导出像素正确。
+- 上述验证对应 1.0.0.0 附近的构建；1.1.0 的缩略图改动尚未重新编译验证。

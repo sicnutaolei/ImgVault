@@ -15,6 +15,7 @@ from imgvault.core.library import materialize_asset, materialize_group
 from imgvault.core.pipeline import Pipeline, PipelineError, PipelineHooks
 from imgvault.core.repository import Repository
 from imgvault.core.scanner import scan_tree
+from imgvault.core.thumbs import backfill_thumbnails
 from imgvault.core.verify import verify_asset
 from imgvault.paths import compressed_root, ensure_dir, failed_root, format_bytes, vault_dir
 
@@ -197,6 +198,39 @@ class _GroupWorker(QObject):
             self.failed.emit(self.op, repr(exc))
         else:
             self.done.emit(self.op, payload)
+        finally:
+            if repo is not None:
+                repo.close()
+
+
+class _ThumbBackfillWorker(QObject):
+    progress = Signal(str, int, int, str)
+    done = Signal(object)
+    failed = Signal(str, str)
+
+    def __init__(self, root: str, cancel: threading.Event) -> None:
+        super().__init__()
+        self.root = root
+        self.cancel = cancel
+
+    @Slot()
+    def run(self) -> None:
+        db_path = str(vault_dir(self.root) / "manifest.sqlite3")
+        repo: Repository | None = None
+        try:
+            repo = Repository(db_path)
+            result = backfill_thumbnails(
+                repo,
+                self.root,
+                progress=lambda done, total, message: self.progress.emit(
+                    "thumb_backfill", done, total, message
+                ),
+                cancel=self.cancel,
+            )
+        except BaseException as exc:
+            self.failed.emit("thumb_backfill", repr(exc))
+        else:
+            self.done.emit(result)
         finally:
             if repo is not None:
                 repo.close()
@@ -388,6 +422,10 @@ class JobController(QObject):
     def start_cleanup(self, root: str, run_id: int) -> bool:
         worker = _CleanupWorker(root, run_id, threading.Event())
         return self._start_with_cancel("cleanup", worker)
+
+    def start_thumbnail_backfill(self, root: str) -> bool:
+        worker = _ThumbBackfillWorker(root, threading.Event())
+        return self._start_with_cancel("thumb_backfill", worker)
 
     def start_verify(self, root: str, asset_id: int) -> bool:
         return self._start("verify", _AssetWorker("verify", root, asset_id))

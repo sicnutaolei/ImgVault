@@ -121,6 +121,8 @@ class SourceTableModel(QAbstractTableModel):
             parts = [source.abs_path, f"状态：{STATUS_TEXT.get(source.status, source.status)}"]
             if source.asset_rel_path:
                 parts.append(f"库内：compressed/{source.asset_rel_path}")
+            if not source.thumb_path:
+                parts.append("缩略图：未生成")
             note = self._note(source)
             if note:
                 parts.append(note)

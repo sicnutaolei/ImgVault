@@ -110,7 +110,7 @@ class MainWindow(QMainWindow):
         self.library_page = LibraryPage(self)
         self.groups_page = GroupPage(self)
         self.issues_page = IssuesPage(self)
-        self.settings_page = SettingsPage(self.settings)
+        self.settings_page = SettingsPage(self.settings, self)
         for page in (
             self.process_page,
             self.library_page,
@@ -707,7 +707,7 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "清理失败", f"{code}\n{detail}")
 
     def _on_task_failed(self, op: str, detail: str) -> None:
-        if op in ("verify", "export", "materialize", "remove", "group_materialize", "group_ignore"):
+        if op in ("verify", "export", "materialize", "remove", "group_materialize", "group_ignore", "thumb_backfill"):
             return
         self.process_page.append_log(f"任务失败：{op} {detail}")
         self._set_status("任务失败", "danger")

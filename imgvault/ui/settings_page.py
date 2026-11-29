@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from imgvault import APP_TITLE, APP_VERSION
 from imgvault.config import PipelineConfig
 from imgvault.logging_setup import log_directory
+from imgvault.paths import vault_dir
 from imgvault.ui.widgets import (
     Card,
     HelpIcon,
@@ -35,11 +36,15 @@ class SettingsPage(QWidget):
     theme_changed = Signal(str)
     settings_saved = Signal()
 
-    def __init__(self, settings, parent: QWidget | None = None) -> None:
+    def __init__(self, settings, main=None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.settings = settings
+        self.main = main
         self._build()
         self.load_values()
+        if main is not None:
+            main.controller.task_finished.connect(self._on_task_finished)
+            main.controller.task_failed.connect(self._on_task_failed)
 
     def _build(self) -> None:
         outer = QVBoxLayout(self)
@@ -56,6 +61,7 @@ class SettingsPage(QWidget):
 
         layout.addWidget(self._appearance_card())
         layout.addWidget(self._defaults_card())
+        layout.addWidget(self._thumbnails_card())
         layout.addWidget(self._logging_card())
         layout.addWidget(self._safety_card())
         layout.addWidget(self._about_card())
@@ -237,6 +243,118 @@ class SettingsPage(QWidget):
         card.body.addLayout(grid)
         return card
 
+    def _thumbnails_card(self) -> QWidget:
+        card = Card()
+        title = QLabel("缩略图")
+        title.setObjectName("SectionTitle")
+        card.body.addWidget(title)
+
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        self.thumb_check = QCheckBox("生成缩略图")
+        row.addWidget(self.thumb_check)
+        row.addWidget(
+            HelpIcon(
+                "生成缩略图",
+                "开启后，新处理的图片会异步生成小尺寸预览，用于图片库与相似分组。"
+                "关闭后不影响压缩、SHA/像素哈希、pHash/dHash、相似分组、差异存储、"
+                "验证、导出或清理；已有缩略图不会被删除。重新开启后可手动补齐缺失缩略图。"
+                "缩略图会继续写入 compressed/.imgvault/thumbs/。",
+                popover=True,
+            )
+        )
+        row.addStretch(1)
+        card.body.addLayout(row)
+        card.body.addWidget(
+            helper_label(
+                "例：开启（默认）；关闭可减少磁盘写入，预览使用占位或按需加载"
+            )
+        )
+
+        backfill_row = QHBoxLayout()
+        backfill_row.setSpacing(8)
+        self.backfill_button = make_button("补齐缺失缩略图", "secondary")
+        self.backfill_button.clicked.connect(self._backfill_thumbs)
+        self.backfill_status = QLabel("")
+        self.backfill_status.setObjectName("Faint")
+        self.backfill_status.setWordWrap(True)
+        backfill_row.addWidget(self.backfill_button)
+        backfill_row.addWidget(self.backfill_status, 1)
+        card.body.addLayout(backfill_row)
+        card.body.addWidget(
+            helper_label(
+                "仅补齐当前根目录中缺失的缩略图；差异条目暂跳过，不影响资产与源文件"
+            )
+        )
+        self.thumb_check.toggled.connect(self._sync_backfill_enabled)
+        self._sync_backfill_enabled()
+        return card
+
+    def _sync_backfill_enabled(self, *_args) -> None:
+        enabled = self.thumb_check.isChecked()
+        self.backfill_button.setEnabled(enabled)
+        if not enabled:
+            self.backfill_status.setText("缩略图已关闭；已有缩略图不会被删除。")
+            set_tone(self.backfill_status, "")
+        elif self.backfill_status.text().startswith("缩略图已关闭"):
+            self.backfill_status.setText("")
+
+    def _backfill_thumbs(self) -> None:
+        if not self.thumb_check.isChecked():
+            self.backfill_status.setText("请先开启“生成缩略图”并保存设置。")
+            set_tone(self.backfill_status, "warning")
+            return
+        if self.main is None:
+            self.backfill_status.setText("当前环境不支持补齐操作。")
+            set_tone(self.backfill_status, "warning")
+            return
+        root = getattr(self.main, "root", "")
+        if not root:
+            self.backfill_status.setText("请先选择一个处理目录。")
+            set_tone(self.backfill_status, "warning")
+            return
+        if not (vault_dir(root) / "manifest.sqlite3").is_file():
+            self.backfill_status.setText("当前目录还没有 ImgVault 图库记录。")
+            set_tone(self.backfill_status, "warning")
+            return
+        controller = self.main.controller
+        if controller.busy:
+            self.backfill_status.setText("当前已有任务在运行，请稍后再试。")
+            set_tone(self.backfill_status, "warning")
+            return
+        if not controller.start_thumbnail_backfill(root):
+            self.backfill_status.setText("无法开始补齐任务。")
+            set_tone(self.backfill_status, "danger")
+            return
+        self.backfill_button.setEnabled(False)
+        self.backfill_status.setText("正在补齐缺失缩略图…")
+        set_tone(self.backfill_status, "accent")
+
+    def _on_task_finished(self, op: str, payload: object) -> None:
+        if op != "thumb_backfill":
+            return
+        self.backfill_button.setEnabled(self.thumb_check.isChecked())
+        repaired = int(getattr(payload, "repaired", 0))
+        skipped = int(getattr(payload, "skipped_delta", 0))
+        missing = int(getattr(payload, "missing_file", 0))
+        failed = int(getattr(payload, "failed", 0))
+        cancelled = bool(getattr(payload, "cancelled", False))
+        prefix = "已取消；" if cancelled else "补齐完成："
+        self.backfill_status.setText(
+            f"{prefix}修复 {repaired} 张 · 跳过差异 {skipped} 张"
+            f" · 缺失文件 {missing} 张 · 失败 {failed} 张"
+        )
+        set_tone(self.backfill_status, "warning" if failed else "accent")
+        if self.main is not None:
+            self.main.refresh_views()
+
+    def _on_task_failed(self, op: str, detail: str) -> None:
+        if op != "thumb_backfill":
+            return
+        self.backfill_button.setEnabled(self.thumb_check.isChecked())
+        self.backfill_status.setText(f"补齐缩略图失败：{detail}")
+        set_tone(self.backfill_status, "danger")
+
     def _logging_card(self) -> QWidget:
         card = Card()
         title = QLabel("运行与日志")
@@ -321,6 +439,10 @@ class SettingsPage(QWidget):
             int(self._value("similarity", cfg.similarity_threshold, int))
         )
         self.delta_check.setChecked(self._value("delta_enabled", True, bool) is True)
+        self.thumb_check.setChecked(
+            self._value("thumbnails_enabled", True, bool) is True
+        )
+        self._sync_backfill_enabled()
         self.ratio_spin.setValue(
             int(round(float(self._value("delta_ratio", cfg.delta_ratio, float)) * 100))
         )
@@ -355,6 +477,9 @@ class SettingsPage(QWidget):
         self.settings.setValue("method", int(self.method_combo.currentData() or 4))
         self.settings.setValue("similarity", int(self.similarity_spin.value()))
         self.settings.setValue("delta_enabled", bool(self.delta_check.isChecked()))
+        self.settings.setValue(
+            "thumbnails_enabled", bool(self.thumb_check.isChecked())
+        )
         self.settings.setValue("delta_ratio", self.ratio_spin.value() / 100.0)
         self.settings.setValue("delta_min_saving", int(self.min_saving_spin.value()) * 1024)
         self.settings.setValue("workers", int(self.workers_spin.value()))
@@ -385,6 +510,8 @@ class SettingsPage(QWidget):
         self.method_combo.setCurrentIndex(cfg.method)
         self.similarity_spin.setValue(cfg.similarity_threshold)
         self.delta_check.setChecked(True)
+        self.thumb_check.setChecked(True)
+        self._sync_backfill_enabled()
         self.ratio_spin.setValue(90)
         self.min_saving_spin.setValue(cfg.delta_min_saving // 1024)
         self.workers_spin.setValue(cfg.workers)

@@ -102,7 +102,12 @@ def compress_file(
                 decoded_alpha = "A" in decoded.getbands()
                 phash_hex = hash_to_hex(phash(decoded))
                 dhash_hex = hash_to_hex(dhash(decoded))
-                thumb = thumbnail_bytes(decoded)
+                thumb = b""
+                if config.generate_thumbnails:
+                    try:
+                        thumb = thumbnail_bytes(decoded)
+                    except Exception:
+                        thumb = b""
                 file_hash = sha256_file(temp_path)
         except (OSError, UnidentifiedImageError) as exc:
             return _failed(item, "verify_failed", str(exc))

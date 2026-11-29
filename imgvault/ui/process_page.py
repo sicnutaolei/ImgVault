@@ -42,6 +42,7 @@ PHASE_TEXT = {
     "groups": "检测相似图片",
     "delta": "构建差异存储",
     "cleanup": "清理源文件",
+    "thumb_backfill": "补齐缩略图",
     "ready": "处理完成",
     "cancelled": "已取消",
 }
@@ -366,6 +367,7 @@ class ProcessPage(QWidget):
             method=int(self.method_combo.currentData() or 4),
             similarity_threshold=self.threshold_slider.value(),
             delta_enabled=self.delta_check.isChecked(),
+            generate_thumbnails=self._bool_setting("thumbnails_enabled", True),
             delta_ratio=ratio,
             delta_min_saving=min_saving,
             workers=self.workers_spin.value(),

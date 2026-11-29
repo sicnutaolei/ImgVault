@@ -281,6 +281,15 @@ class Repository:
             ).fetchall()
         return [_asset(row) for row in rows]
 
+    def get_all_assets(self) -> list[AssetRow]:
+        rows = self.conn.execute("SELECT * FROM assets ORDER BY id").fetchall()
+        return [_asset(row) for row in rows]
+
+    def set_asset_thumb(self, asset_id: int, thumb_path: str | None) -> None:
+        self.conn.execute(
+            "UPDATE assets SET thumb_path=? WHERE id=?", (thumb_path, asset_id)
+        )
+
     def get_sources_for_run(self, run_id: int) -> list[SourceRow]:
         rows = self.conn.execute(
             """SELECT s.*, a.kind AS asset_kind, a.rel_path AS asset_rel_path,

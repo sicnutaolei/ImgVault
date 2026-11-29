@@ -23,7 +23,7 @@ from PySide6.QtWidgets import (
 )
 
 from imgvault.core.models import AssetRow, SourceRow
-from imgvault.paths import format_bytes
+from imgvault.paths import compressed_root, format_bytes
 from imgvault.ui.dialogs import ConfirmDialog
 from imgvault.ui.models import SourceFilterProxy, SourceTableModel
 from imgvault.ui.widgets import (
@@ -368,10 +368,23 @@ class LibraryPage(QWidget):
             note = f"差异存储：由 {asset.base_asset_id} 号底图与残差还原"
         self.detail_note.setText(note or ("可直接打开" if asset else "库内资产已移除"))
         thumb_path = source.thumb_path
+        if not thumb_path or not os.path.isfile(thumb_path):
+            thumb_path = ""
+        if (
+            not thumb_path
+            and asset is not None
+            and asset.kind == "full"
+            and self.main.root
+        ):
+            candidate = compressed_root(self.main.root) / asset.rel_path
+            if candidate.is_file():
+                thumb_path = str(candidate)
         pix = load_scaled(thumb_path, 280, 160)
         if pix is None:
-            self.detail_thumb.setText("无缩略图")
             self.detail_thumb.setPixmap(self.empty_pixmap())
+            self.detail_thumb.setText(
+                "缩略图未生成" if not thumb_path else "无缩略图"
+            )
         else:
             self.detail_thumb.setPixmap(pix)
 

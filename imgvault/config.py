@@ -10,6 +10,7 @@ class PipelineConfig:
     method: int = 4
     similarity_threshold: int = 8
     delta_enabled: bool = True
+    generate_thumbnails: bool = True
     delta_ratio: float = 0.90
     delta_min_saving: int = 4096
     workers: int = field(default_factory=lambda: max(1, min(4, os.cpu_count() or 1)))
@@ -23,6 +24,7 @@ class PipelineConfig:
             method=max(0, min(6, int(self.method))),
             similarity_threshold=max(0, min(24, int(self.similarity_threshold))),
             delta_enabled=bool(self.delta_enabled),
+            generate_thumbnails=bool(self.generate_thumbnails),
             delta_ratio=max(0.30, min(0.99, float(self.delta_ratio))),
             delta_min_saving=max(0, int(self.delta_min_saving)),
             workers=max(1, min(16, int(self.workers))),
