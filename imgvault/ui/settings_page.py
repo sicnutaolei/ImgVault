@@ -8,10 +8,12 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QFileDialog,
     QFrame,
     QGridLayout,
     QHBoxLayout,
     QLabel,
+    QMessageBox,
     QScrollArea,
     QSpinBox,
     QVBoxLayout,
@@ -20,8 +22,10 @@ from PySide6.QtWidgets import (
 
 from imgvault import APP_TITLE, APP_VERSION
 from imgvault.config import PipelineConfig
+from imgvault.core.relocate import plan_relocation
 from imgvault.logging_setup import log_directory
 from imgvault.paths import vault_dir
+from imgvault.ui.dialogs import ConfirmDialog
 from imgvault.ui.widgets import (
     Card,
     HelpIcon,
@@ -62,6 +66,7 @@ class SettingsPage(QWidget):
         layout.addWidget(self._appearance_card())
         layout.addWidget(self._defaults_card())
         layout.addWidget(self._thumbnails_card())
+        layout.addWidget(self._maintenance_card())
         layout.addWidget(self._logging_card())
         layout.addWidget(self._safety_card())
         layout.addWidget(self._about_card())
@@ -331,29 +336,146 @@ class SettingsPage(QWidget):
         set_tone(self.backfill_status, "accent")
 
     def _on_task_finished(self, op: str, payload: object) -> None:
-        if op != "thumb_backfill":
+        if op == "thumb_backfill":
+            self.backfill_button.setEnabled(self.thumb_check.isChecked())
+            repaired = int(getattr(payload, "repaired", 0))
+            skipped = int(getattr(payload, "skipped_delta", 0))
+            missing = int(getattr(payload, "missing_file", 0))
+            failed = int(getattr(payload, "failed", 0))
+            cancelled = bool(getattr(payload, "cancelled", False))
+            prefix = "已取消；" if cancelled else "补齐完成："
+            self.backfill_status.setText(
+                f"{prefix}修复 {repaired} 张 · 跳过差异 {skipped} 张"
+                f" · 缺失文件 {missing} 张 · 失败 {failed} 张"
+            )
+            set_tone(self.backfill_status, "warning" if failed else "accent")
+            if self.main is not None:
+                self.main.refresh_views()
             return
-        self.backfill_button.setEnabled(self.thumb_check.isChecked())
-        repaired = int(getattr(payload, "repaired", 0))
-        skipped = int(getattr(payload, "skipped_delta", 0))
-        missing = int(getattr(payload, "missing_file", 0))
-        failed = int(getattr(payload, "failed", 0))
-        cancelled = bool(getattr(payload, "cancelled", False))
-        prefix = "已取消；" if cancelled else "补齐完成："
-        self.backfill_status.setText(
-            f"{prefix}修复 {repaired} 张 · 跳过差异 {skipped} 张"
-            f" · 缺失文件 {missing} 张 · 失败 {failed} 张"
-        )
-        set_tone(self.backfill_status, "warning" if failed else "accent")
-        if self.main is not None:
-            self.main.refresh_views()
+        if op == "relocate":
+            self.relocate_button.setEnabled(True)
+            if getattr(payload, "ok", False):
+                self.relocate_status.setText(
+                    f"已重定位：源路径 {getattr(payload, 'sources_updated', 0)} 条、"
+                    f"资产路径 {getattr(payload, 'asset_paths_updated', 0)} 条；"
+                    f"备份 {getattr(payload, 'backup_path', '')}"
+                )
+                set_tone(self.relocate_status, "accent")
+                new_root = str(getattr(payload, "new_root", ""))
+                if self.main is not None and new_root:
+                    self.main.set_root(new_root)
+                QMessageBox.information(
+                    self,
+                    "重定位完成",
+                    "库内绝对路径已更新，源文件与资产未移动。\n"
+                    f"备份：{getattr(payload, 'backup_path', '')}",
+                )
+            else:
+                self.relocate_status.setText(
+                    f"重定位失败：{getattr(payload, 'error', '未知错误')}"
+                )
+                set_tone(self.relocate_status, "danger")
+                QMessageBox.warning(
+                    self,
+                    "重定位失败",
+                    f"{getattr(payload, 'error', '未知错误')}\n"
+                    "清单可能未修改；如果存在备份，可用于恢复。",
+                )
 
     def _on_task_failed(self, op: str, detail: str) -> None:
-        if op != "thumb_backfill":
+        if op == "thumb_backfill":
+            self.backfill_button.setEnabled(self.thumb_check.isChecked())
+            self.backfill_status.setText(f"补齐缩略图失败：{detail}")
+            set_tone(self.backfill_status, "danger")
             return
-        self.backfill_button.setEnabled(self.thumb_check.isChecked())
-        self.backfill_status.setText(f"补齐缩略图失败：{detail}")
-        set_tone(self.backfill_status, "danger")
+        if op == "relocate":
+            self.relocate_button.setEnabled(True)
+            self.relocate_status.setText(f"重定位失败：{detail}")
+            set_tone(self.relocate_status, "danger")
+
+    def _maintenance_card(self) -> QWidget:
+        card = Card()
+        title = QLabel("维护")
+        title.setObjectName("SectionTitle")
+        card.body.addWidget(title)
+        hint = QLabel(
+            "如果整个图库根目录被移动到其他磁盘或路径，可在这里更新 manifest 中的绝对路径。"
+            "本操作不会移动或删除任何文件。"
+        )
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        card.body.addWidget(hint)
+
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        self.relocate_button = make_button("重定位图库…", "secondary")
+        self.relocate_button.clicked.connect(self._relocate_library)
+        self.relocate_status = QLabel("")
+        self.relocate_status.setObjectName("Faint")
+        self.relocate_status.setWordWrap(True)
+        row.addWidget(self.relocate_button)
+        row.addWidget(self.relocate_status, 1)
+        card.body.addLayout(row)
+        card.body.addWidget(
+            helper_label(
+                "例：D:\\Photos 移动到 E:\\Photos 后，选择 E:\\Photos 并确认；会自动备份 manifest"
+            )
+        )
+        return card
+
+    def _relocate_library(self) -> None:
+        if self.main is None:
+            return
+        start = getattr(self.main, "root", "") or os.path.expanduser("~")
+        if not os.path.isdir(start):
+            start = os.path.expanduser("~")
+        path = QFileDialog.getExistingDirectory(
+            self, "选择移动后的图库根目录", start
+        )
+        if not path:
+            return
+        plan = plan_relocation(path)
+        if not plan.ok:
+            QMessageBox.warning(
+                self,
+                "无法重定位",
+                "\n".join(plan.problems) or "目标目录不是有效的 ImgVault 图库。",
+            )
+            return
+
+        warnings = "\n".join(plan.warnings)
+        body = (
+            f"旧根目录：{plan.old_root}\n"
+            f"新根目录：{plan.new_root}\n\n"
+            f"运行 {plan.run_count} 条 · 源文件 {plan.source_count} 条 · "
+            f"资产 {plan.asset_count} 条\n"
+            f"将更新源路径 {plan.rebase_sources} 条、缩略图/ICC 路径 "
+            f"{plan.rebase_asset_paths} 条。\n"
+            + (f"\n{warnings}\n" if warnings else "")
+            + "\n执行前会自动备份 manifest。只修改数据库中的绝对路径，"
+            "不移动/删除任何文件。\n"
+            "仅适用于整个根目录一起移动；如果只移动了 compressed，请不要继续。"
+        )
+        dialog = ConfirmDialog(
+            self,
+            "重定位图库",
+            "确认更新图库中的绝对路径？",
+            body,
+            confirm_text="确认重定位",
+            checkbox_text="我已确认整个根目录已移动，并接受自动备份",
+        )
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        controller = self.main.controller
+        if controller.busy:
+            QMessageBox.warning(self, "正在运行", "当前已有任务，请稍后再试。")
+            return
+        if not controller.start_relocate_library(plan):
+            QMessageBox.warning(self, "无法开始", "当前已有任务在运行。")
+            return
+        self.relocate_button.setEnabled(False)
+        self.relocate_status.setText("正在重定位图库…")
+        set_tone(self.relocate_status, "accent")
 
     def _logging_card(self) -> QWidget:
         card = Card()

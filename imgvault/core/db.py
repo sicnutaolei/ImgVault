@@ -145,3 +145,28 @@ def initialize(path: str | os.PathLike[str]) -> None:
         conn.commit()
     finally:
         conn.close()
+
+
+def backup_database(
+    source_path: str | os.PathLike[str],
+    destination: str | os.PathLike[str],
+) -> str:
+    source = Path(source_path)
+    if not os.path.isfile(extended_path(source)):
+        raise FileNotFoundError(str(source))
+    target = Path(destination)
+    if os.path.exists(extended_path(target)):
+        raise FileExistsError(str(target))
+    ensure_dir(target.parent)
+
+    src = connect(source, readonly=True)
+    try:
+        dst = sqlite3.connect(extended_path(target), timeout=30)
+        try:
+            src.backup(dst)
+            dst.commit()
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    return str(target)

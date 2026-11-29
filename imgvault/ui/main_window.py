@@ -707,7 +707,7 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "清理失败", f"{code}\n{detail}")
 
     def _on_task_failed(self, op: str, detail: str) -> None:
-        if op in ("verify", "export", "materialize", "remove", "group_materialize", "group_ignore", "thumb_backfill"):
+        if op in ("verify", "export", "materialize", "remove", "group_materialize", "group_ignore", "thumb_backfill", "relocate"):
             return
         self.process_page.append_log(f"任务失败：{op} {detail}")
         self._set_status("任务失败", "danger")

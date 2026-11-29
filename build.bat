@@ -16,7 +16,7 @@ set PYTHONUTF8=1
 set PYTHONIOENCODING=utf-8
 
 echo [ImgVault] Building standalone executable with Nuitka...
-"%BUILD_VENV%\Scripts\python.exe" -m nuitka --mode=standalone --zig --assume-yes-for-downloads --enable-plugin=pyside6 --include-package=imgvault --nofollow-import-to=tests --windows-console-mode=disable --windows-icon-from-ico=assets\imgvault.ico --company-name=ImgVault --product-name=ImgVault --file-version=1.1.0.0 --product-version=1.1.0.0 --file-description="ImgVault image compressor" --copyright=ImgVault --output-dir=dist --output-filename=ImgVault.exe --remove-output --quiet imgvault\__main__.py
+"%BUILD_VENV%\Scripts\python.exe" -m nuitka --mode=standalone --zig --assume-yes-for-downloads --enable-plugin=pyside6 --include-package=imgvault --nofollow-import-to=tests --windows-console-mode=disable --windows-icon-from-ico=assets\imgvault.ico --company-name=ImgVault --product-name=ImgVault --file-version=1.2.0.0 --product-version=1.2.0.0 --file-description="ImgVault image compressor" --copyright=ImgVault --output-dir=dist --output-filename=ImgVault.exe --remove-output --quiet imgvault\__main__.py
 
 if errorlevel 1 (
   echo.

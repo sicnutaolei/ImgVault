@@ -14,6 +14,7 @@ from imgvault.core.export import export_asset, remove_asset
 from imgvault.core.library import materialize_asset, materialize_group
 from imgvault.core.pipeline import Pipeline, PipelineError, PipelineHooks
 from imgvault.core.repository import Repository
+from imgvault.core.relocate import RelocationPlan, execute_relocation
 from imgvault.core.scanner import scan_tree
 from imgvault.core.thumbs import backfill_thumbnails
 from imgvault.core.verify import verify_asset
@@ -236,6 +237,24 @@ class _ThumbBackfillWorker(QObject):
                 repo.close()
 
 
+class _RelocateWorker(QObject):
+    done = Signal(object)
+    failed = Signal(str, str)
+
+    def __init__(self, plan: RelocationPlan) -> None:
+        super().__init__()
+        self.plan = plan
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            result = execute_relocation(self.plan)
+        except BaseException as exc:
+            self.failed.emit("relocate", repr(exc))
+        else:
+            self.done.emit(result)
+
+
 class JobController(QObject):
     busy_changed = Signal(bool)
     scan_finished = Signal(object)
@@ -426,6 +445,9 @@ class JobController(QObject):
     def start_thumbnail_backfill(self, root: str) -> bool:
         worker = _ThumbBackfillWorker(root, threading.Event())
         return self._start_with_cancel("thumb_backfill", worker)
+
+    def start_relocate_library(self, plan: RelocationPlan) -> bool:
+        return self._start("relocate", _RelocateWorker(plan))
 
     def start_verify(self, root: str, asset_id: int) -> bool:
         return self._start("verify", _AssetWorker("verify", root, asset_id))
