@@ -1,0 +1,393 @@
+from __future__ import annotations
+
+import logging
+import os
+import platform
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QSpinBox,
+    QVBoxLayout,
+    QWidget,
+)
+
+from imgvault import APP_TITLE, APP_VERSION
+from imgvault.config import PipelineConfig
+from imgvault.logging_setup import log_directory
+from imgvault.ui.widgets import (
+    Card,
+    HelpIcon,
+    helper_label,
+    make_button,
+    open_in_explorer,
+    set_tone,
+)
+
+
+class SettingsPage(QWidget):
+    theme_changed = Signal(str)
+    settings_saved = Signal()
+
+    def __init__(self, settings, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.settings = settings
+        self._build()
+        self.load_values()
+
+    def _build(self) -> None:
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        outer.addWidget(scroll)
+        content = QWidget()
+        scroll.setWidget(content)
+        layout = QVBoxLayout(content)
+        layout.setContentsMargins(2, 2, 8, 16)
+        layout.setSpacing(14)
+
+        layout.addWidget(self._appearance_card())
+        layout.addWidget(self._defaults_card())
+        layout.addWidget(self._logging_card())
+        layout.addWidget(self._safety_card())
+        layout.addWidget(self._about_card())
+
+        save_row = QHBoxLayout()
+        self.save_status = QLabel("")
+        self.save_status.setObjectName("Faint")
+        save_row.addWidget(self.save_status, 1)
+        reset = make_button("恢复默认", "secondary")
+        reset.clicked.connect(self._reset)
+        save = make_button("保存设置", "primary")
+        save.clicked.connect(self.save_values)
+        save_row.addWidget(reset)
+        save_row.addWidget(save)
+        layout.addLayout(save_row)
+        layout.addStretch(1)
+
+    def _appearance_card(self) -> QWidget:
+        card = Card()
+        title = QLabel("外观")
+        title.setObjectName("SectionTitle")
+        card.body.addWidget(title)
+        hint = QLabel("切换界面主题，立即生效。图形界面与处理结果无关。")
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        card.body.addWidget(hint)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        label = QLabel("界面主题")
+        row.addWidget(label)
+        row.addWidget(
+            HelpIcon(
+                "界面主题",
+                "深色适合长时间浏览图片；浅色适合明亮环境。切换立即预览，保存后下次启动沿用。",
+            )
+        )
+        self.theme_combo = QComboBox()
+        self.theme_combo.addItem("深色 · Midnight", "dark")
+        self.theme_combo.addItem("浅色 · Daylight", "light")
+        self.theme_combo.currentIndexChanged.connect(self._theme_preview)
+        row.addStretch(1)
+        row.addWidget(self.theme_combo)
+        card.body.addLayout(row)
+        card.body.addWidget(helper_label("例：深色 · Midnight（默认）；浅色 · Daylight"))
+        return card
+
+    def _defaults_card(self) -> QWidget:
+        card = Card()
+        title = QLabel("默认处理参数")
+        title.setObjectName("SectionTitle")
+        card.body.addWidget(title)
+        hint = QLabel("处理页面会以这些值作为初始选项；单次运行仍可在处理页调整。")
+        hint.setObjectName("Muted")
+        hint.setWordWrap(True)
+        card.body.addWidget(hint)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(16)
+        grid.setVerticalSpacing(12)
+
+        self.quality_spin = QSpinBox()
+        self.quality_spin.setRange(40, 100)
+        self.quality_spin.setSuffix(" / 100")
+        self.method_combo = QComboBox()
+        for level in range(0, 7):
+            self.method_combo.addItem(
+                f"{level} · {'最快' if level == 0 else '最佳' if level >= 6 else '平衡'}",
+                level,
+            )
+        self.similarity_spin = QSpinBox()
+        self.similarity_spin.setRange(0, 24)
+        self.similarity_spin.setToolTip("pHash / dHash 汉明距离阈值；越大越宽松")
+        self.delta_check = QCheckBox("自动构建差异存储")
+        self.ratio_spin = QSpinBox()
+        self.ratio_spin.setRange(30, 99)
+        self.ratio_spin.setSuffix(" %")
+        self.ratio_spin.setToolTip("残差容器 + 描述必须小于目标 WebP 的这个比例")
+        self.min_saving_spin = QSpinBox()
+        self.min_saving_spin.setRange(0, 65536)
+        self.min_saving_spin.setSuffix(" KB")
+        self.workers_spin = QSpinBox()
+        self.workers_spin.setRange(1, 16)
+
+        rows = [
+            (
+                "WebP 质量",
+                self.quality_spin,
+                "有损压缩质量，范围 40–100。",
+                "数值越高越接近原图，体积也越大。只有输出严格小于源文件才会判定成功，"
+                "否则源文件保持不动。",
+                "例：95（默认，接近原图）；85（体积优先）",
+                False,
+            ),
+            (
+                "编码强度",
+                self.method_combo,
+                "Pillow WebP method，范围 0–6。",
+                "0 编码最快，6 最慢但通常压缩率更高。默认 4 在速度与体积之间平衡。",
+                "例：4（默认）；6（更小但更慢）",
+                False,
+            ),
+            (
+                "相似阈值",
+                self.similarity_spin,
+                "pHash / dHash 汉明距离阈值，范围 0–24。",
+                "数值越大判定越宽松，更容易把相近图片归入同一组。相似标记只影响审阅与"
+                "差异存储，不会触发任何删除。阈值 0 仅合并哈希完全一致的图片。",
+                "例：8（默认）；0（仅完全一致）；16（宽松）",
+                True,
+            ),
+            (
+                "差异节省门槛",
+                self.ratio_spin,
+                "残差容器 + 描述必须小于目标 WebP 的该比例。",
+                "默认 90%。只有“残差容器 + 描述文件”小于目标完整 WebP 的这个比例时，"
+                "才会把图片转为差异存储；否则保留完整 WebP。",
+                "例：90%（默认）；70%（更保守，只在大幅节省时启用）",
+                False,
+            ),
+            (
+                "最小绝对节省",
+                self.min_saving_spin,
+                "低于该节省量时保留完整 WebP。",
+                "即使比例达标，如果绝对节省少于该值，也不会生成差异条目，避免为很小收益"
+                "引入额外的依赖与文件。默认 4 KB。",
+                "例：4 KB（默认）；16 KB（只接受明显收益）",
+                False,
+            ),
+            (
+                "压缩并发",
+                self.workers_spin,
+                "ProcessPool 工作进程数，范围 1–16。",
+                f"同时压缩图片的进程数。默认取 CPU 核数与 4 的较小值。"
+                f"本机检测到 {os.cpu_count() or 1} 个逻辑核心；机械硬盘或内存紧张时建议调低。",
+                "例：4（默认）；8（多核、SSD 环境）",
+                True,
+            ),
+        ]
+        for index, (label, widget, tip, detail, example, popover) in enumerate(rows):
+            caption_row = QHBoxLayout()
+            caption_row.setSpacing(6)
+            caption = QLabel(label)
+            caption.setObjectName("Muted")
+            caption_row.addWidget(caption)
+            caption_row.addWidget(
+                HelpIcon(label, f"{tip}\n{detail}", popover=popover)
+            )
+            caption_row.addStretch(1)
+            grid.addLayout(caption_row, index, 0)
+            field = QWidget()
+            field_layout = QVBoxLayout(field)
+            field_layout.setContentsMargins(0, 0, 0, 0)
+            field_layout.setSpacing(3)
+            field_layout.addWidget(widget)
+            field_layout.addWidget(helper_label(example))
+            grid.addWidget(field, index, 1)
+        delta_field = QWidget()
+        delta_layout = QVBoxLayout(delta_field)
+        delta_layout.setContentsMargins(0, 0, 0, 0)
+        delta_layout.setSpacing(3)
+        delta_row = QHBoxLayout()
+        delta_row.setSpacing(6)
+        delta_row.addWidget(self.delta_check)
+        delta_row.addWidget(
+            HelpIcon(
+                "差异存储",
+                "同尺寸且高度相似的图片只保留一张完整底图，其余保存可精确还原的像素残差。"
+                "仅当“残差容器 + 描述”小于目标 WebP 的节省门槛时启用；可随时在图片库或"
+                "相似分组页展开为完整无损 WebP。",
+                popover=True,
+            )
+        )
+        delta_row.addStretch(1)
+        delta_layout.addLayout(delta_row)
+        delta_layout.addWidget(
+            helper_label("默认开启；仅同尺寸、同透明通道且残差确有节省时才转换")
+        )
+        grid.addWidget(delta_field, len(rows), 0, 1, 2)
+        grid.setColumnStretch(1, 1)
+        card.body.addLayout(grid)
+        return card
+
+    def _logging_card(self) -> QWidget:
+        card = Card()
+        title = QLabel("运行与日志")
+        title.setObjectName("SectionTitle")
+        card.body.addWidget(title)
+        row = QHBoxLayout()
+        row.setSpacing(6)
+        label = QLabel("日志级别")
+        row.addWidget(label)
+        row.addWidget(
+            HelpIcon(
+                "日志级别",
+                "INFO 记录关键阶段与清理动作；DEBUG 额外记录细节，适合排查问题时临时开启。"
+                "日志写入 %LOCALAPPDATA%\\ImgVault\\logs，单文件轮转 2 MB、保留 3 份。",
+                popover=True,
+            )
+        )
+        self.log_combo = QComboBox()
+        self.log_combo.addItem("常规（INFO）", "INFO")
+        self.log_combo.addItem("详细（DEBUG）", "DEBUG")
+        row.addStretch(1)
+        row.addWidget(self.log_combo)
+        card.body.addLayout(row)
+        card.body.addWidget(helper_label("例：INFO（默认）；DEBUG（排查异常时临时使用）"))
+        hint = QLabel("每次运行的审计日志还会写入所选目录下的 compressed/.imgvault/logs。")
+        hint.setObjectName("Faint")
+        hint.setWordWrap(True)
+        card.body.addWidget(hint)
+        open_logs = make_button("打开应用日志目录", "secondary")
+        open_logs.clicked.connect(lambda: open_in_explorer(str(log_directory())))
+        card.body.addWidget(open_logs, 0, Qt.AlignmentFlag.AlignLeft)
+        return card
+
+    def _safety_card(self) -> QWidget:
+        card = Card()
+        title = QLabel("安全边界")
+        title.setObjectName("SectionTitle")
+        card.body.addWidget(title)
+        points = (
+            "成功与完全重复的源文件只会进入系统回收站；回收站失败时保留源文件并报告。",
+            "失败原件在最终确认后移入 failed 目录，移动前后均校验 SHA-256。",
+            "跳过项与未确认项完全不动；软件内没有永久删除源文件的入口。",
+            "压缩与差异构建期间只读取源文件，不修改、不移动、不删除。",
+            "所有库内资产在清理前都会重新验证；差异条目会递归验证底图与残差。",
+        )
+        for point in points:
+            row = QHBoxLayout()
+            dot = QLabel("—")
+            dot.setObjectName("Faint")
+            dot.setFixedWidth(16)
+            text = QLabel(point)
+            text.setObjectName("Muted")
+            text.setWordWrap(True)
+            row.addWidget(dot, 0, Qt.AlignmentFlag.AlignTop)
+            row.addWidget(text, 1)
+            card.body.addLayout(row)
+        return card
+
+    def _about_card(self) -> QWidget:
+        card = Card()
+        title = QLabel("关于")
+        title.setObjectName("SectionTitle")
+        card.body.addWidget(title)
+        info = QLabel(
+            f"{APP_TITLE} · v{APP_VERSION}\n"
+            f"Python {platform.python_version()} · Qt/PySide6 · Pillow 图像编解码\n"
+            f"库状态自包含于 compressed/.imgvault；输出为标准 WebP。"
+        )
+        info.setObjectName("Muted")
+        info.setWordWrap(True)
+        card.body.addWidget(info)
+        return card
+
+    # --------------------------------------------------------------- data
+    def load_values(self) -> None:
+        cfg = PipelineConfig()
+        self.quality_spin.setValue(int(self._value("quality", cfg.quality, int)))
+        self.method_combo.setCurrentIndex(
+            max(0, min(6, int(self._value("method", cfg.method, int))))
+        )
+        self.similarity_spin.setValue(
+            int(self._value("similarity", cfg.similarity_threshold, int))
+        )
+        self.delta_check.setChecked(self._value("delta_enabled", True, bool) is True)
+        self.ratio_spin.setValue(
+            int(round(float(self._value("delta_ratio", cfg.delta_ratio, float)) * 100))
+        )
+        self.min_saving_spin.setValue(
+            int(self._value("delta_min_saving", cfg.delta_min_saving, int)) // 1024
+        )
+        self.workers_spin.setValue(
+            int(self._value("workers", cfg.workers, int))
+        )
+        theme = str(self._value("theme", "dark", str))
+        index = self.theme_combo.findData(theme)
+        self.theme_combo.blockSignals(True)
+        self.theme_combo.setCurrentIndex(max(0, index))
+        self.theme_combo.blockSignals(False)
+        level = str(self._value("log_level", "INFO", str))
+        level_index = self.log_combo.findData(level)
+        self.log_combo.setCurrentIndex(max(0, level_index))
+
+    def _value(self, key: str, default, kind):
+        raw = self.settings.value(key, default)
+        try:
+            if kind is bool:
+                if isinstance(raw, bool):
+                    return raw
+                return str(raw).lower() in ("1", "true", "yes", "on")
+            return kind(raw)
+        except (TypeError, ValueError):
+            return default
+
+    def save_values(self) -> None:
+        self.settings.setValue("quality", int(self.quality_spin.value()))
+        self.settings.setValue("method", int(self.method_combo.currentData() or 4))
+        self.settings.setValue("similarity", int(self.similarity_spin.value()))
+        self.settings.setValue("delta_enabled", bool(self.delta_check.isChecked()))
+        self.settings.setValue("delta_ratio", self.ratio_spin.value() / 100.0)
+        self.settings.setValue("delta_min_saving", int(self.min_saving_spin.value()) * 1024)
+        self.settings.setValue("workers", int(self.workers_spin.value()))
+        self.settings.setValue("theme", str(self.theme_combo.currentData()))
+        self.settings.setValue("log_level", str(self.log_combo.currentData()))
+        self.settings.sync()
+        try:
+            logging.getLogger().setLevel(str(self.log_combo.currentData()))
+        except (TypeError, ValueError):
+            pass
+        self.save_status.setText("设置已保存，处理页选项已同步。")
+        set_tone(self.save_status, "accent")
+        self.settings_saved.emit()
+
+    def _theme_preview(self) -> None:
+        self.theme_changed.emit(str(self.theme_combo.currentData()))
+
+    def set_theme(self, key: str) -> None:
+        index = self.theme_combo.findData(key)
+        if index >= 0 and index != self.theme_combo.currentIndex():
+            self.theme_combo.blockSignals(True)
+            self.theme_combo.setCurrentIndex(index)
+            self.theme_combo.blockSignals(False)
+
+    def _reset(self) -> None:
+        cfg = PipelineConfig()
+        self.quality_spin.setValue(cfg.quality)
+        self.method_combo.setCurrentIndex(cfg.method)
+        self.similarity_spin.setValue(cfg.similarity_threshold)
+        self.delta_check.setChecked(True)
+        self.ratio_spin.setValue(90)
+        self.min_saving_spin.setValue(cfg.delta_min_saving // 1024)
+        self.workers_spin.setValue(cfg.workers)
+        self.log_combo.setCurrentIndex(0)
+        self.theme_combo.setCurrentIndex(0)
+        self.save_status.setText("已恢复界面默认值，点击“保存设置”生效。")

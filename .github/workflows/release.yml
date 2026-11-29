@@ -1,0 +1,81 @@
+name: Release Build
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    if: ${{ contains(github.event.head_commit.message, '[release]') }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install -r requirements-dev.txt
+          python -m pip install "nuitka>=2.7" ordered-set ziglang
+
+      - name: Run tests
+        shell: pwsh
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m pytest -q
+
+      - name: Resolve version
+        id: version
+        shell: pwsh
+        run: |
+          $version = python -c "from imgvault import APP_VERSION; print(APP_VERSION)"
+          $parts = $version.Split(".")
+          while ($parts.Count -lt 4) { $parts += "0" }
+          $fileVersion = ($parts[0..3] -join ".")
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "file_version=$fileVersion" >> $env:GITHUB_OUTPUT
+
+      - name: Build standalone
+        shell: pwsh
+        env:
+          FILE_VERSION: ${{ steps.version.outputs.file_version }}
+        run: |
+          $zig = python -c "import ziglang, os; print(os.path.dirname(ziglang.__file__))"
+          $env:PATH = "$zig;$env:PATH"
+          python -m nuitka --mode=standalone --zig --assume-yes-for-downloads --enable-plugin=pyside6 --include-package=imgvault --nofollow-import-to=tests --windows-console-mode=disable --windows-icon-from-ico=assets\imgvault.ico --company-name=ImgVault --product-name=ImgVault --file-version=$env:FILE_VERSION --product-version=$env:FILE_VERSION --file-description="ImgVault image compressor" --copyright=ImgVault --output-dir=dist --output-filename=ImgVault.exe --remove-output imgvault\__main__.py
+          if (Test-Path "dist\ImgVault.dist") { Remove-Item "dist\ImgVault.dist" -Recurse -Force }
+          if (Test-Path "dist\__main__.dist") { Move-Item "dist\__main__.dist" "dist\ImgVault.dist" }
+
+      - name: Package release
+        shell: pwsh
+        run: |
+          $zip = "ImgVault-${{ steps.version.outputs.version }}-win64.zip"
+          Compress-Archive -Path "dist\ImgVault.dist\*" -DestinationPath $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          "$hash  $zip" | Set-Content -Encoding ascii "$zip.sha256"
+          Get-ChildItem -File | Select-Object Name, Length
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $tag = "v${{ steps.version.outputs.version }}"
+          gh release create $tag "ImgVault-${{ steps.version.outputs.version }}-win64.zip" "ImgVault-${{ steps.version.outputs.version }}-win64.zip.sha256" --title "图匣 ImgVault $tag" --generate-notes --latest

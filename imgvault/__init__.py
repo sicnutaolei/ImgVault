@@ -1,0 +1,5 @@
+APP_NAME = "ImgVault"
+APP_TITLE = "图匣 ImgVault · 图片压缩与差异存储"
+APP_VERSION = "1.0.0.1"
+ORG_NAME = "ImgVault"
+VAULT_DIRNAME = ".imgvault"

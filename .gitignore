@@ -1,0 +1,32 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Virtual environments
+.venv/
+.venv-build/
+
+# Build outputs
+dist/
+build/
+*.spec
+nuitka-crash-report.xml
+
+# Runtime data / logs
+*.log
+compressed/
+failed/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Unrelated local workspace tools (not part of ImgVault)
+monitor_tokenjuice.py
+tokenjuice_status.log
+png2ico/
+white2alpha/
