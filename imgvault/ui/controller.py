@@ -60,12 +60,14 @@ class _PipelineWorker(QObject):
         config: PipelineConfig,
         allow_drive_root: bool,
         cancel: threading.Event,
+        resume_run_id: int | None = None,
     ) -> None:
         super().__init__()
         self.root = root
         self.config = config
         self.allow_drive_root = allow_drive_root
         self.cancel = cancel
+        self.resume_run_id = resume_run_id
 
     @Slot()
     def run(self) -> None:
@@ -81,6 +83,7 @@ class _PipelineWorker(QObject):
                     cancel=self.cancel,
                 ),
                 allow_drive_root=self.allow_drive_root,
+                resume_run_id=self.resume_run_id,
             )
             result = pipeline.run()
         except PipelineError as exc:
@@ -475,6 +478,22 @@ class JobController(QObject):
     ) -> bool:
         worker = _PipelineWorker(root, config, allow_drive_root, threading.Event())
         # the worker's event must be shared with controller.cancel()
+        return self._start_with_cancel("pipeline", worker)
+
+    def start_resume_pipeline(
+        self,
+        root: str,
+        run_id: int,
+        config: PipelineConfig,
+        allow_drive_root: bool = False,
+    ) -> bool:
+        worker = _PipelineWorker(
+            root,
+            config,
+            allow_drive_root,
+            threading.Event(),
+            resume_run_id=run_id,
+        )
         return self._start_with_cancel("pipeline", worker)
 
     def _start_with_cancel(self, kind: str, worker: QObject) -> bool:

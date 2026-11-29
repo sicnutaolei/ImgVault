@@ -314,4 +314,5 @@ def test_helper_text_and_popovers_present(tmp_path, qtbot) -> None:
     assert settings.integrity_button.text().startswith("完整性检查")
     assert settings.backup_button.text().startswith("备份数据库")
     assert settings.restore_button.text().startswith("恢复数据库")
+    assert window.process_page.resume_button.text().startswith("继续上次处理")
     window.close()

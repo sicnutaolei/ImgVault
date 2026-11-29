@@ -68,6 +68,7 @@ class ProcessPage(QWidget):
     root_changed = Signal(str)
     scan_requested = Signal(str)
     start_requested = Signal()
+    resume_requested = Signal()
     cancel_requested = Signal()
     cleanup_requested = Signal()
     open_output_requested = Signal()
@@ -302,6 +303,11 @@ class ProcessPage(QWidget):
         body.addLayout(start_row)
         self.start_button.setEnabled(False)
 
+        self.resume_button = make_button("继续上次处理", "secondary")
+        self.resume_button.setVisible(False)
+        self.resume_button.clicked.connect(self.resume_requested.emit)
+        body.addWidget(self.resume_button)
+
         safety = QLabel("压缩阶段不改动源文件。最终清理前会再次核对每一项资产。")
         safety.setObjectName("Faint")
         safety.setWordWrap(True)
@@ -403,6 +409,7 @@ class ProcessPage(QWidget):
             else "选择目录后可先预扫描，再开始处理。"
         )
         self.cleanup_button.setVisible(False)
+        self.resume_button.setVisible(False)
         self.start_button.setEnabled(bool(root) and not self._busy)
         if notify and root:
             self.root_changed.emit(root)
@@ -494,12 +501,14 @@ class ProcessPage(QWidget):
         self.card_issues.set_value("—", "原因可在对应页面查看")
         self.card_saved.set_value("—", "与源文件总大小比较")
         self.cleanup_button.setVisible(False)
+        self.resume_button.setVisible(False)
         self.log_view.clear()
         self.start_button.setEnabled(bool(self._root) and not self._busy)
 
     def set_busy(self, busy: bool, *, cancellable: bool = False) -> None:
         self._busy = busy
         self.start_button.setEnabled(not busy and bool(self._root))
+        self.resume_button.setEnabled(not busy)
         self.scan_button.setEnabled(not busy and bool(self._root))
         self.root_edit.setEnabled(not busy)
         self.drop.setEnabled(not busy)
@@ -525,6 +534,7 @@ class ProcessPage(QWidget):
         self.cancel_button.setText("取消")
 
     def start_run_ui(self) -> None:
+        self.resume_button.setVisible(False)
         self.progress.setRange(0, 0)
         self.progress_percent.setText("…")
         self.phase_label.setText("准备中")
@@ -650,6 +660,21 @@ class ProcessPage(QWidget):
     def set_cleanup_available(self, count: int) -> None:
         self.cleanup_button.setVisible(count > 0)
         self.cleanup_button.setText(f"清理源文件（{count:,}）")
+
+    def set_resume_available(self, plan) -> None:
+        if plan is None or not getattr(plan, "ok", False):
+            self.resume_button.setVisible(False)
+            return
+        self.resume_button.setText(
+            f"继续上次处理（{int(getattr(plan, 'pending_count', 0)):,} 张未完成）"
+        )
+        self.resume_button.setToolTip(
+            f"运行 #{getattr(plan, 'run_id', 0)} · "
+            f"已完成 {int(getattr(plan, 'completed_count', 0)):,} 张；"
+            "续跑会先验证已完成资产，只处理未完成项"
+        )
+        self.resume_button.setVisible(not self._busy)
+        self.resume_button.setEnabled(not self._busy)
 
     def set_cleanup_running(self, running: bool) -> None:
         if running:

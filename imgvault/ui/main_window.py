@@ -24,6 +24,7 @@ from imgvault import APP_TITLE, APP_VERSION, ORG_NAME
 from imgvault.core.cleanup import plan_cleanup
 from imgvault.core.models import AssetRow, SourceRow
 from imgvault.core.repository import Repository
+from imgvault.core.resume import plan_resume
 from imgvault.paths import (
     compressed_root,
     ensure_dir,
@@ -207,6 +208,7 @@ class MainWindow(QMainWindow):
         self.process_page.root_changed.connect(self._root_changed)
         self.process_page.scan_requested.connect(self._start_scan)
         self.process_page.start_requested.connect(self._start_pipeline)
+        self.process_page.resume_requested.connect(self._resume_pipeline)
         self.process_page.cancel_requested.connect(self._cancel_job)
         self.process_page.cleanup_requested.connect(self._start_cleanup)
         self.process_page.open_output_requested.connect(self._open_output)
@@ -333,6 +335,7 @@ class MainWindow(QMainWindow):
         self.library_page.set_data([], {})
         self.groups_page.set_data([], {})
         self.issues_page.set_data([], {})
+        self.process_page.set_resume_available(None)
         self.current_run_id = None
         if not self.root:
             self._set_status("未选择目录")
@@ -400,6 +403,12 @@ class MainWindow(QMainWindow):
         assets: list[AssetRow] = snapshot["assets"]
         groups = snapshot["groups"]
         assets_by_id = {asset.id: asset for asset in assets}
+
+        try:
+            resume = plan_resume(self.root, self.current_run_id)
+        except Exception:
+            resume = None
+        self.process_page.set_resume_available(resume)
 
         self.process_page.apply_stats(stats, pending)
         self.library_page.set_data(sources, stats)
@@ -503,6 +512,65 @@ class MainWindow(QMainWindow):
         if allow_drive_root:
             self.process_page.append_log("已确认盘符根目录保护与排除规则。")
         self._set_status("正在处理", "active")
+
+    def _resume_pipeline(self) -> None:
+        if self.controller.busy:
+            return
+        root = self.root
+        if not root or not os.path.isdir(root):
+            QMessageBox.warning(self, "目录不可用", "请选择存在的目录。")
+            return
+        plan = plan_resume(root)
+        if not plan.ok:
+            QMessageBox.information(
+                self,
+                "无法继续处理",
+                "\n".join(plan.problems) or "当前运行没有可续跑的未完成项。",
+            )
+            self.refresh_views()
+            return
+        warnings = "\n".join(plan.warnings)
+        body = (
+            f"运行 #{plan.run_id} · 未完成 {plan.pending_count} 张\n"
+            f"已完成 {plan.completed_count} 张 · 失败 {plan.failed_count} 张"
+            f" · 跳过 {plan.skipped_count} 张\n\n"
+            "续跑前会重新验证已完成资产；验证失败的项目会重新处理。"
+            "不会重新压缩已验证通过的图片，也不会新建运行记录。"
+            "处理参数沿用原运行快照。\n"
+            + (f"\n{warnings}\n" if warnings else "")
+        )
+        drive_root = is_drive_root(root)
+        dialog = ConfirmDialog(
+            self,
+            "继续上次处理",
+            "确认从未完成的图片继续？",
+            body,
+            confirm_text="继续处理",
+            checkbox_text="我已了解将先验证已完成资产，并只处理未完成项",
+            phrase=root if drive_root else None,
+        )
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        if not self._acquire_lock():
+            return
+        if not self.controller.start_resume_pipeline(
+            root,
+            int(plan.run_id),
+            self.process_page.config(),
+            allow_drive_root=drive_root,
+        ):
+            self._release_lock()
+            QMessageBox.warning(self, "无法开始", "当前已有任务在运行。")
+            return
+        self._cancelable = True
+        self.process_page.start_run_ui()
+        self.process_page.append_separator("继续上次处理")
+        self.process_page.append_log(
+            f"运行 #{plan.run_id}：未完成 {plan.pending_count} 张，"
+            f"已完成 {plan.completed_count} 张。"
+        )
+        self.process_page.append_log("续跑前会验证已完成资产；参数沿用原运行快照。")
+        self._set_status("正在续跑", "active")
 
     def _cancel_job(self) -> None:
         if not self.controller.busy:

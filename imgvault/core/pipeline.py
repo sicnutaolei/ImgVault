@@ -35,6 +35,7 @@ from imgvault.core.models import (
 from imgvault.core.repository import Repository
 from imgvault.core.scanner import scan_tree
 from imgvault.core.similarity import find_groups
+from imgvault.core.verify import verify_asset
 from imgvault.paths import (
     atomic_move,
     atomic_write_bytes,
@@ -97,11 +98,13 @@ class Pipeline:
         *,
         hooks: PipelineHooks | None = None,
         allow_drive_root: bool = False,
+        resume_run_id: int | None = None,
     ) -> None:
         self.root = os.path.abspath(os.fspath(root))
         self.config = config.clipped()
         self.hooks = hooks or PipelineHooks()
         self.allow_drive_root = allow_drive_root
+        self.resume_run_id = resume_run_id
         self.compressed = compressed_root(self.root)
         self.failed = failed_root(self.root)
         self.vault = vault_dir(self.root)
@@ -166,6 +169,8 @@ class Pipeline:
 
     def run(self) -> PipelineResult:
         started = time.monotonic()
+        if self.resume_run_id is not None:
+            return self._run_resume(started)
         self._validate_root()
         ensure_dir(self.compressed)
         ensure_dir(self.failed)
@@ -283,6 +288,236 @@ class Pipeline:
             delta_saved=self._delta_saved,
             elapsed_seconds=time.monotonic() - started,
         )
+
+    def _run_resume(self, started: float) -> PipelineResult:
+        self._validate_root()
+        manifest = self.vault / "manifest.sqlite3"
+        if not manifest.is_file():
+            raise PipelineError("resume_no_manifest", "当前目录没有可续跑的清单数据库")
+        ensure_dir(self.compressed)
+        ensure_dir(self.failed)
+        ensure_dir(self.vault)
+        self._clean_staging()
+
+        run_id = int(self.resume_run_id)
+        repo = Repository(str(manifest))
+        cancelled = False
+        started_processing = False
+        try:
+            run = repo.get_run(run_id)
+            if run is None:
+                raise PipelineError("resume_missing", "运行记录不存在")
+            if os.path.normcase(os.path.abspath(str(run["root"]))) != os.path.normcase(
+                self.root
+            ):
+                raise PipelineError("resume_root_mismatch", "运行根目录与当前目录不一致")
+            if run["status"] == "completed" or run["phase"] in ("ready", "cleaned"):
+                raise PipelineError("resume_finished", "该运行已经完成")
+            self._load_resume_config(run)
+
+            groups = int(
+                repo.conn.execute(
+                    "SELECT COUNT(*) AS n FROM groups WHERE run_id=?", (run_id,)
+                ).fetchone()["n"]
+            )
+            aliases = int(
+                repo.conn.execute(
+                    """SELECT COUNT(*) AS n FROM aliases a
+                       JOIN assets s ON s.id=a.asset_id WHERE s.run_id=?""",
+                    (run_id,),
+                ).fetchone()["n"]
+            )
+            deltas = int(
+                repo.conn.execute(
+                    "SELECT COUNT(*) AS n FROM assets WHERE run_id=? AND kind='delta'",
+                    (run_id,),
+                ).fetchone()["n"]
+            )
+            cleaned = int(
+                repo.conn.execute(
+                    "SELECT COUNT(*) AS n FROM sources WHERE run_id=? AND cleanup_state='done'",
+                    (run_id,),
+                ).fetchone()["n"]
+            )
+            if groups or aliases or deltas or cleaned:
+                raise PipelineError(
+                    "resume_not_available",
+                    "该运行已进入分组/差异或清理阶段，暂不支持续跑",
+                )
+            sources = repo.get_sources_for_run(run_id)
+            if any(source.status == "alias" for source in sources):
+                raise PipelineError(
+                    "resume_not_available", "该运行包含完全重复合并，暂不支持续跑"
+                )
+
+            repaired = 0
+            for source in sources:
+                if source.status != "success":
+                    continue
+                if source.asset_id is None:
+                    self._reset_source_asset(repo, source)
+                    repaired += 1
+                    continue
+                try:
+                    ok, code = verify_asset(repo, self.compressed, source.asset_id)
+                except Exception as exc:
+                    ok, code = False, repr(exc)
+                if not ok:
+                    self._log(f"已完成资产验证失败，将重新处理 {source.rel_path}: {code}")
+                    self._reset_source_asset(repo, source)
+                    repaired += 1
+            if repaired:
+                self._log(f"发现 {repaired} 张已完成资产不可验证，已安排重新处理")
+
+            sources = repo.get_sources_for_run(run_id)
+            pending = [source for source in sources if source.status == "pending"]
+            if not pending:
+                raise PipelineError(
+                    "resume_nothing", "没有未完成的图片；如需重新分析请开始新处理"
+                )
+            for source in pending:
+                if source.cleanup_state != "pending":
+                    repo.set_cleanup_state(source.id, "pending", "resume")
+
+            items = [
+                ScanItem(
+                    abs_path=source.abs_path,
+                    rel_path=source.rel_path,
+                    ext=source.ext,
+                    size=source.size,
+                    mtime_ns=source.mtime_ns,
+                )
+                for source in pending
+            ]
+            output_plan: dict[str, Path] = {}
+            reserved: set[str] = set()
+            for item in items:
+                target = unique_output_path(self.compressed, item.rel_path, reserved)
+                reserved.add(os.path.normcase(os.path.abspath(target)))
+                output_plan[item.rel_path] = target
+
+            repo.update_run(run_id, phase="compressing", status="running")
+            started_processing = True
+            self._progress("compress", 0, len(items), "正在续跑未完成的图片…")
+            self._compress_all(
+                repo,
+                run_id,
+                items,
+                repo.source_ids(run_id),
+                output_plan,
+            )
+
+            if not self._is_cancelled():
+                repo.update_run(run_id, phase="aliases")
+                self._progress("aliases", 0, 1, "正在合并完全重复的图片…")
+                self._aliases = self._apply_aliases(repo, run_id)
+                repo.flush()
+
+            if not self._is_cancelled():
+                repo.update_run(run_id, phase="groups")
+                self._progress("groups", 0, 1, "正在检测相似图片…")
+                found_groups, delta_count, delta_saved = self._process_groups(repo, run_id)
+                self._groups = found_groups
+                self._delta_assets = delta_count
+                self._delta_saved = delta_saved
+                repo.flush()
+        except Exception:
+            if started_processing:
+                try:
+                    repo.update_run(run_id, phase="error", status="error", ended=True)
+                except Exception:
+                    pass
+            raise
+        finally:
+            if started_processing:
+                cancelled = self._is_cancelled()
+                try:
+                    repo.finalize_cleanup_states(run_id)
+                    pending_row = repo.conn.execute(
+                        "SELECT COUNT(*) AS n FROM sources WHERE run_id=? AND cleanup_state='pending'",
+                        (run_id,),
+                    ).fetchone()
+                    pending_count = int(pending_row["n"]) if pending_row else 0
+                    if cancelled:
+                        repo.update_run(
+                            run_id, phase="cancelled", status="cancelled", ended=True
+                        )
+                    else:
+                        status = "awaiting_cleanup" if pending_count else "completed"
+                        repo.update_run(run_id, phase="ready", status=status, ended=True)
+                    repo.flush()
+                except Exception as exc:
+                    self._warnings.append(f"结束状态写入失败: {exc}")
+            repo.close()
+
+        stats: dict = {}
+        final_phase = "cancelled" if cancelled else "ready"
+        try:
+            with Repository(str(manifest), readonly=True) as reader:
+                stats = reader.stats_for_run(run_id)
+        except Exception as exc:
+            self._warnings.append(f"统计读取失败: {exc}")
+        for message in self._warnings:
+            self._log(message)
+        self._progress(
+            final_phase,
+            100,
+            100,
+            "续跑已取消" if cancelled else "续跑完成",
+        )
+        return PipelineResult(
+            run_id=run_id,
+            root=self.root,
+            cancelled=cancelled,
+            phase=final_phase,
+            stats=stats,
+            errors=self._errors,
+            success=self._success,
+            failed=self._failed,
+            skipped=self._skipped,
+            aliases=self._aliases,
+            groups=self._groups,
+            delta_assets=self._delta_assets,
+            delta_saved=self._delta_saved,
+            elapsed_seconds=time.monotonic() - started,
+        )
+
+    def _load_resume_config(self, run: dict) -> None:
+        try:
+            saved = json.loads(run.get("config_json") or "{}")
+        except (TypeError, ValueError):
+            return
+        if not isinstance(saved, dict):
+            return
+        values = asdict(self.config)
+        fields = PipelineConfig.__dataclass_fields__
+        for name in fields:
+            if name in saved:
+                values[name] = saved[name]
+        try:
+            self.config = PipelineConfig(**values).clipped()
+        except TypeError:
+            pass
+
+    def _reset_source_asset(self, repo: Repository, source) -> None:
+        asset = repo.get_asset(source.asset_id) if source.asset_id else None
+        if asset is not None:
+            targets = [self.compressed / asset.rel_path]
+            if asset.thumb_path:
+                targets.append(Path(asset.thumb_path))
+            if asset.icc_path:
+                targets.append(Path(asset.icc_path))
+            for target in targets:
+                remove_file(target)
+            repo.delete_asset(asset.id)
+        repo.conn.execute(
+            """UPDATE sources
+               SET status='pending', reason_code='', reason_detail='', asset_id=NULL,
+                   cleanup_state='pending', cleanup_detail=''
+               WHERE id=?""",
+            (source.id,),
+        )
+        repo.flush()
 
     def _compress_all(
         self,
