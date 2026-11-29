@@ -196,3 +196,16 @@ class PipelineResult:
     delta_assets: int = 0
     delta_saved: int = 0
     elapsed_seconds: float = 0.0
+
+
+@dataclass(slots=True)
+class RunSummary:
+    id: int
+    root: str
+    phase: str
+    status: str
+    started_at: int
+    ended_at: int | None
+    config: dict = field(default_factory=dict)
+    stats: dict = field(default_factory=dict)
+    pending_cleanup: int = 0

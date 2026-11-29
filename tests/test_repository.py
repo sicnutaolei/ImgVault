@@ -74,6 +74,16 @@ def test_repository_round_trip_with_unicode_path(tmp_path) -> None:
         assert stats["delta_bytes"] == 40
         assert stats["stored_bytes"] == 40
         assert stats["saved_bytes"] == 1460
+        assert stats["target_bytes"] == 500
+        assert stats["webp_saved_bytes"] == 1000
+        assert stats["delta_saved_bytes"] == 460
+
+        summaries = repo.run_summaries("D:/素材")
+        assert len(summaries) == 1
+        assert summaries[0].id == run_id
+        assert summaries[0].config["quality"] == 95
+        assert summaries[0].stats["delta_saved_bytes"] == 460
+        assert summaries[0].pending_cleanup == 2
 
         repo.add_alias(asset_id, "alias-source.png", "a.webp.alias.json")
         assert repo.alias_markers(asset_id) == ["a.webp.alias.json"]

@@ -40,6 +40,7 @@ def test_main_window_smoke(tmp_path, qtbot, noisy_rgb, noisy_variant) -> None:
     assert window.library_page.proxy.rowCount() == 6
     assert window.issues_page.proxy.rowCount() == 3
     assert len(window.groups_page.groups) == 1
+    assert window.history_page.table.rowCount() == 1
     assert "待清理" in window.status_chip.text()
 
     window._show_page("library")
@@ -72,8 +73,14 @@ def test_main_window_smoke(tmp_path, qtbot, noisy_rgb, noisy_variant) -> None:
     assert window.header_title.text() == "相似分组"
     window._show_page("issues")
     assert window.stack.currentIndex() == 3
-    window._show_page("settings")
+    window._show_page("history")
     assert window.stack.currentIndex() == 4
+    assert window.header_title.text() == "历史"
+    assert window.history_page.detail_title.text() == "运行 #1"
+    assert "WebP 质量 95" in window.history_page.config_label.text()
+    assert "成功" in window.history_page.stats_label.text()
+    window._show_page("settings")
+    assert window.stack.currentIndex() == 5
 
     assert window.theme_key == "dark"
     window._toggle_theme()

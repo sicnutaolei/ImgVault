@@ -35,6 +35,7 @@ from imgvault.paths import (
 from imgvault.ui.controller import JobController
 from imgvault.ui.dialogs import CleanupDialog, DriveRootDialog, TypedConfirmDialog
 from imgvault.ui.groups_page import GroupPage
+from imgvault.ui.history_page import HistoryPage
 from imgvault.ui.issues_page import IssuesPage
 from imgvault.ui.library_page import LibraryPage
 from imgvault.ui.process_page import ProcessPage
@@ -47,6 +48,7 @@ PAGE_META = {
     "library": ("图片库", "浏览本次运行的图片，验证还原、导出或展开差异存储"),
     "groups": ("相似分组", "审查 pHash / dHash 相似组与差异存储收益"),
     "issues": ("失败与跳过", "查看失败、跳过原因及最终清理状态"),
+    "history": ("历史", "查看当前目录的运行记录、参数快照与节省统计"),
     "settings": ("设置", "外观、默认参数与安全边界"),
 }
 
@@ -111,12 +113,14 @@ class MainWindow(QMainWindow):
         self.library_page = LibraryPage(self)
         self.groups_page = GroupPage(self)
         self.issues_page = IssuesPage(self)
+        self.history_page = HistoryPage(self)
         self.settings_page = SettingsPage(self.settings, self)
         for page in (
             self.process_page,
             self.library_page,
             self.groups_page,
             self.issues_page,
+            self.history_page,
             self.settings_page,
         ):
             self.stack.addWidget(page)
@@ -157,6 +161,7 @@ class MainWindow(QMainWindow):
             ("library", "图片库"),
             ("groups", "相似分组"),
             ("issues", "失败与跳过"),
+            ("history", "历史"),
             ("settings", "设置"),
         )
         for index, (key, label) in enumerate(pages):
@@ -259,7 +264,7 @@ class MainWindow(QMainWindow):
         title, subtitle = PAGE_META.get(key, ("", ""))
         self.header_title.setText(title)
         self.header_subtitle.setText(subtitle)
-        if key in ("library", "groups", "issues"):
+        if key in ("library", "groups", "issues", "history"):
             self.refresh_views()
 
     def _show_page(self, key: str) -> None:
@@ -335,6 +340,7 @@ class MainWindow(QMainWindow):
         self.library_page.set_data([], {})
         self.groups_page.set_data([], {})
         self.issues_page.set_data([], {})
+        self.history_page.set_data([], self.root)
         self.process_page.set_resume_available(None)
         self.current_run_id = None
         if not self.root:
@@ -364,6 +370,7 @@ class MainWindow(QMainWindow):
             assets = repo.get_assets_for_run(run_id)
             groups = [group for group in repo.get_groups(self.root) if group.run_id == run_id]
             pending = repo.pending_cleanup_count(run_id)
+            runs = repo.run_summaries(self.root)
         return {
             "run_id": run_id,
             "run": run,
@@ -372,6 +379,7 @@ class MainWindow(QMainWindow):
             "assets": assets,
             "groups": groups,
             "pending": pending,
+            "runs": runs,
         }
 
     def refresh_views(self) -> None:
@@ -414,6 +422,7 @@ class MainWindow(QMainWindow):
         self.library_page.set_data(sources, stats)
         self.issues_page.set_data(sources, stats)
         self.groups_page.set_data(groups, assets_by_id)
+        self.history_page.set_data(snapshot["runs"], self.root)
         self._set_vault_card()
 
         status = str(run.get("status") or "")

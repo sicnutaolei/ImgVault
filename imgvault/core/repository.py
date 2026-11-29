@@ -9,6 +9,7 @@ from imgvault.core import db
 from imgvault.core.models import (
     AssetRow,
     GroupRow,
+    RunSummary,
     ScanItem,
     SourceRow,
 )
@@ -529,7 +530,8 @@ class Repository:
                  SUM(CASE WHEN kind='full' THEN 1 ELSE 0 END) AS full_count,
                  SUM(CASE WHEN kind='delta' THEN 1 ELSE 0 END) AS delta_count,
                  COALESCE(SUM(CASE WHEN kind='full' THEN target_webp_size ELSE 0 END),0) AS full_bytes,
-                 COALESCE(SUM(CASE WHEN kind='delta' THEN delta_size ELSE 0 END),0) AS delta_bytes
+                 COALESCE(SUM(CASE WHEN kind='delta' THEN delta_size ELSE 0 END),0) AS delta_bytes,
+                 COALESCE(SUM(target_webp_size),0) AS target_bytes
                FROM assets WHERE run_id=?""",
             (run_id,),
         ).fetchone()
@@ -537,11 +539,52 @@ class Repository:
         result.update(dict(assets))
         for key in ("total", "success", "aliases", "skipped", "failed", "source_bytes"):
             result[key] = int(result.get(key) or 0)
-        for key in ("full_count", "delta_count", "full_bytes", "delta_bytes"):
+        for key in (
+            "full_count",
+            "delta_count",
+            "full_bytes",
+            "delta_bytes",
+            "target_bytes",
+        ):
             result[key] = int(result.get(key) or 0)
         result["stored_bytes"] = result["full_bytes"] + result["delta_bytes"]
         result["saved_bytes"] = max(0, result["source_bytes"] - result["stored_bytes"])
+        result["webp_saved_bytes"] = max(
+            0, result["source_bytes"] - result["target_bytes"]
+        )
+        result["delta_saved_bytes"] = max(
+            0, result["target_bytes"] - result["stored_bytes"]
+        )
         return result
+
+    def run_summaries(self, root: str, limit: int = 200) -> list[RunSummary]:
+        rows = self.conn.execute(
+            "SELECT * FROM runs WHERE root=? ORDER BY id DESC LIMIT ?",
+            (root, max(1, int(limit))),
+        ).fetchall()
+        summaries: list[RunSummary] = []
+        for row in rows:
+            run_id = int(row["id"])
+            try:
+                config = json.loads(row["config_json"] or "{}")
+            except (TypeError, ValueError):
+                config = {}
+            if not isinstance(config, dict):
+                config = {}
+            summaries.append(
+                RunSummary(
+                    id=run_id,
+                    root=str(row["root"]),
+                    phase=str(row["phase"] or ""),
+                    status=str(row["status"] or ""),
+                    started_at=int(row["started_at"]),
+                    ended_at=int(row["ended_at"]) if row["ended_at"] else None,
+                    config=config,
+                    stats=self.stats_for_run(run_id),
+                    pending_cleanup=self.pending_cleanup_count(run_id),
+                )
+            )
+        return summaries
 
     def library_stats(self, root: str) -> dict:
         run_id = self.latest_run(root)
