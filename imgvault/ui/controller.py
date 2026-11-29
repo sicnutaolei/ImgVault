@@ -9,6 +9,7 @@ from typing import Any
 from PySide6.QtCore import QObject, QThread, Signal, Slot
 
 from imgvault.config import PipelineConfig
+from imgvault.core.backup import backup_manifest, restore_manifest
 from imgvault.core.cleanup import execute_cleanup
 from imgvault.core.export import export_asset, remove_asset
 from imgvault.core.integrity import check_library
@@ -282,6 +283,47 @@ class _IntegrityWorker(QObject):
             self.done.emit(report)
 
 
+class _BackupWorker(QObject):
+    done = Signal(object)
+    failed = Signal(str, str)
+
+    def __init__(self, root: str, destination: str) -> None:
+        super().__init__()
+        self.root = root
+        self.destination = destination
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            result = backup_manifest(self.root, self.destination)
+        except BaseException as exc:
+            self.failed.emit("backup", repr(exc))
+        else:
+            self.done.emit(result)
+
+
+class _RestoreWorker(QObject):
+    done = Signal(object)
+    failed = Signal(str, str)
+
+    def __init__(self, root: str, backup_path: str, expected_sha256: str) -> None:
+        super().__init__()
+        self.root = root
+        self.backup_path = backup_path
+        self.expected_sha256 = expected_sha256
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            result = restore_manifest(
+                self.root, self.backup_path, self.expected_sha256
+            )
+        except BaseException as exc:
+            self.failed.emit("restore", repr(exc))
+        else:
+            self.done.emit(result)
+
+
 class JobController(QObject):
     busy_changed = Signal(bool)
     scan_finished = Signal(object)
@@ -479,6 +521,16 @@ class JobController(QObject):
     def start_integrity_check(self, root: str) -> bool:
         worker = _IntegrityWorker(root, threading.Event())
         return self._start_with_cancel("integrity", worker)
+
+    def start_backup_manifest(self, root: str, destination: str) -> bool:
+        return self._start("backup", _BackupWorker(root, destination))
+
+    def start_restore_manifest(
+        self, root: str, backup_path: str, expected_sha256: str
+    ) -> bool:
+        return self._start(
+            "restore", _RestoreWorker(root, backup_path, expected_sha256)
+        )
 
     def start_verify(self, root: str, asset_id: int) -> bool:
         return self._start("verify", _AssetWorker("verify", root, asset_id))

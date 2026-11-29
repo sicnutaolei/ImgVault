@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import platform
+import time
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -22,9 +23,10 @@ from PySide6.QtWidgets import (
 
 from imgvault import APP_TITLE, APP_VERSION
 from imgvault.config import PipelineConfig
+from imgvault.core.backup import inspect_backup
 from imgvault.core.relocate import plan_relocation
 from imgvault.logging_setup import log_directory
-from imgvault.paths import vault_dir
+from imgvault.paths import ensure_dir, format_bytes, vault_dir
 from imgvault.ui.dialogs import ConfirmDialog, IntegrityDialog
 from imgvault.ui.widgets import (
     Card,
@@ -393,6 +395,61 @@ class SettingsPage(QWidget):
             )
             set_tone(self.integrity_status, "danger" if errors else "accent")
             IntegrityDialog(self, payload).exec()
+            return
+        if op == "backup":
+            self.backup_button.setEnabled(True)
+            self.restore_button.setEnabled(True)
+            if getattr(payload, "ok", False):
+                self.db_status.setText(
+                    f"备份完成：{getattr(payload, 'path', '')}"
+                    f"（{format_bytes(int(getattr(payload, 'size', 0)))}）"
+                )
+                set_tone(self.db_status, "accent")
+                QMessageBox.information(
+                    self,
+                    "数据库备份完成",
+                    f"备份：{getattr(payload, 'path', '')}\n"
+                    f"SHA-256：{getattr(payload, 'sha256', '')}",
+                )
+            else:
+                self.db_status.setText(
+                    f"备份失败：{getattr(payload, 'error', '未知错误')}"
+                )
+                set_tone(self.db_status, "danger")
+                QMessageBox.warning(
+                    self,
+                    "数据库备份失败",
+                    getattr(payload, "error", "未知错误"),
+                )
+            return
+        if op == "restore":
+            self.backup_button.setEnabled(True)
+            self.restore_button.setEnabled(True)
+            if getattr(payload, "ok", False):
+                self.db_status.setText(
+                    f"恢复完成：运行 {getattr(payload, 'run_count', 0)} · "
+                    f"源文件 {getattr(payload, 'source_count', 0)} · "
+                    f"资产 {getattr(payload, 'asset_count', 0)}"
+                )
+                set_tone(self.db_status, "accent")
+                QMessageBox.information(
+                    self,
+                    "数据库恢复完成",
+                    "manifest 已替换。恢复前的清单备份：\n"
+                    f"{getattr(payload, 'safety_backup', '') or '（无，原清单不存在）'}\n\n"
+                    "建议随后运行一次完整性检查。",
+                )
+            else:
+                self.db_status.setText(
+                    f"恢复失败：{getattr(payload, 'error', '未知错误')}"
+                )
+                set_tone(self.db_status, "danger")
+                QMessageBox.warning(
+                    self,
+                    "数据库恢复失败",
+                    f"{getattr(payload, 'error', '未知错误')}\n"
+                    f"安全备份：{getattr(payload, 'safety_backup', '') or '（无）'}",
+                )
 
     def _on_task_failed(self, op: str, detail: str) -> None:
         if op == "thumb_backfill":
@@ -409,6 +466,12 @@ class SettingsPage(QWidget):
             self.integrity_button.setEnabled(True)
             self.integrity_status.setText(f"完整性检查失败：{detail}")
             set_tone(self.integrity_status, "danger")
+            return
+        if op in ("backup", "restore"):
+            self.backup_button.setEnabled(True)
+            self.restore_button.setEnabled(True)
+            self.db_status.setText(f"{op} 失败：{detail}")
+            set_tone(self.db_status, "danger")
 
     def _maintenance_card(self) -> QWidget:
         card = Card()
@@ -454,6 +517,26 @@ class SettingsPage(QWidget):
                 "只读检查数据库、资产、delta、缩略图、sidecar/blob 与孤立文件；不会修改或删除任何数据"
             )
         )
+
+        db_row = QHBoxLayout()
+        db_row.setSpacing(8)
+        self.backup_button = make_button("备份数据库…", "secondary")
+        self.restore_button = make_button("恢复数据库…", "secondary")
+        self.backup_button.clicked.connect(self._backup_database)
+        self.restore_button.clicked.connect(self._restore_database)
+        self.db_status = QLabel("")
+        self.db_status.setObjectName("Faint")
+        self.db_status.setWordWrap(True)
+        db_row.addWidget(self.backup_button)
+        db_row.addWidget(self.restore_button)
+        db_row.addWidget(self.db_status, 1)
+        card.body.addLayout(db_row)
+        card.body.addWidget(
+            helper_label(
+                "只备份/恢复 manifest.sqlite3，不包含 WebP、缩略图或源文件；"
+                "恢复前会自动备份当前清单，且要求备份与当前根目录一致"
+            )
+        )
         return card
 
     def _run_integrity(self) -> None:
@@ -480,6 +563,120 @@ class SettingsPage(QWidget):
         self.integrity_button.setEnabled(False)
         self.integrity_status.setText("正在检查完整性…")
         set_tone(self.integrity_status, "accent")
+
+    def _backup_database(self) -> None:
+        if self.main is None:
+            return
+        root = getattr(self.main, "root", "")
+        if not root or not (vault_dir(root) / "manifest.sqlite3").is_file():
+            self.db_status.setText("请先选择一个已有图库的目录。")
+            set_tone(self.db_status, "warning")
+            return
+        controller = self.main.controller
+        if controller.busy:
+            self.db_status.setText("当前已有任务在运行，请稍后再试。")
+            set_tone(self.db_status, "warning")
+            return
+        backup_dir = ensure_dir(vault_dir(root) / "backups")
+        default = backup_dir / time.strftime("manifest-%Y%m%d-%H%M%S.sqlite3")
+        path, _ = QFileDialog.getSaveFileName(
+            self,
+            "保存数据库备份",
+            str(default),
+            "SQLite 数据库 (*.sqlite3 *.bak);;所有文件 (*)",
+        )
+        if not path:
+            return
+        if not os.path.splitext(path)[1]:
+            path += ".sqlite3"
+        if os.path.exists(path):
+            self.db_status.setText("目标文件已存在，请换一个文件名。")
+            set_tone(self.db_status, "warning")
+            QMessageBox.warning(self, "目标已存在", "请选择一个尚不存在的备份文件名。")
+            return
+        if not controller.start_backup_manifest(root, path):
+            self.db_status.setText("无法开始备份。")
+            set_tone(self.db_status, "danger")
+            return
+        self.backup_button.setEnabled(False)
+        self.restore_button.setEnabled(False)
+        self.db_status.setText("正在备份 manifest…")
+        set_tone(self.db_status, "accent")
+
+    def _restore_database(self) -> None:
+        if self.main is None:
+            return
+        root = getattr(self.main, "root", "")
+        if not root:
+            self.db_status.setText("请先选择一个处理目录。")
+            set_tone(self.db_status, "warning")
+            return
+        start = str(vault_dir(root) / "backups")
+        if not os.path.isdir(start):
+            start = os.path.expanduser("~")
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择数据库备份",
+            start,
+            "SQLite 数据库 (*.sqlite3 *.bak);;所有文件 (*)",
+        )
+        if not path:
+            return
+        info = inspect_backup(path)
+        if not info.ok:
+            self.db_status.setText(f"备份不可用：{info.error}")
+            set_tone(self.db_status, "danger")
+            QMessageBox.warning(self, "备份不可用", info.error)
+            return
+        if os.path.normcase(os.path.abspath(info.root)) != os.path.normcase(
+            os.path.abspath(root)
+        ):
+            message = (
+                f"备份来自其他根目录：\n{info.root}\n\n"
+                f"当前根目录：\n{root}\n\n"
+                "请先将图库重定位到备份对应的根目录，或选择正确的备份。"
+            )
+            self.db_status.setText("备份与当前根目录不一致。")
+            set_tone(self.db_status, "danger")
+            QMessageBox.warning(self, "根目录不一致", message)
+            return
+
+        body = (
+            f"备份文件：{info.path}\n"
+            f"来源根目录：{info.root}\n"
+            f"schema v{info.schema_version} · 运行 {info.run_count} · "
+            f"源文件 {info.source_count} · 资产 {info.asset_count}\n"
+            f"大小 {format_bytes(info.size)} · SHA-256 {info.sha256[:16]}…\n\n"
+            "恢复会先自动备份当前 manifest，然后用该备份替换它。"
+            "只替换数据库，不移动或删除 WebP、缩略图或源文件。"
+            "恢复后建议运行完整性检查。"
+        )
+        dialog = ConfirmDialog(
+            self,
+            "恢复数据库",
+            "确认用该备份替换当前 manifest？",
+            body,
+            confirm_text="确认恢复",
+            checkbox_text="我已了解会替换当前 manifest，并接受自动安全备份",
+        )
+        if dialog.exec() != dialog.DialogCode.Accepted:
+            return
+        controller = self.main.controller
+        if controller.busy:
+            self.db_status.setText("当前已有任务在运行，请稍后再试。")
+            set_tone(self.db_status, "warning")
+            return
+        if not self.main._acquire_lock():
+            return
+        if not controller.start_restore_manifest(root, path, info.sha256):
+            self.main._release_lock()
+            self.db_status.setText("无法开始恢复。")
+            set_tone(self.db_status, "danger")
+            return
+        self.backup_button.setEnabled(False)
+        self.restore_button.setEnabled(False)
+        self.db_status.setText("正在恢复 manifest…")
+        set_tone(self.db_status, "accent")
 
     def _relocate_library(self) -> None:
         if self.main is None:

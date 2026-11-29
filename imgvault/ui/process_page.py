@@ -44,6 +44,8 @@ PHASE_TEXT = {
     "cleanup": "清理源文件",
     "thumb_backfill": "补齐缩略图",
     "integrity": "完整性检查",
+    "backup": "备份数据库",
+    "restore": "恢复数据库",
     "ready": "处理完成",
     "cancelled": "已取消",
 }

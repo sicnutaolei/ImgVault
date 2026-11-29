@@ -11,11 +11,14 @@
 - 完整性检查：只读检查 SQLite、schema、资产、delta 底图/sidecar/blob、缩略图、ICC、孤立文件、暂存目录与待清理源文件。
 - 完整性报告弹窗：错误/警告计数、逐项问题、修复预览与复制报告；不修改任何数据。
 - 缺失缩略图在报告中标记为可修复，提示使用已有“补齐缺失缩略图”。
+- 数据库备份：只备份 `manifest.sqlite3`；记录大小与 SHA-256；拒绝覆盖已有文件。
+- 数据库恢复：校验 SQLite 完整性、schema、唯一来源根目录；要求与当前根目录一致；恢复前自动备份当前 manifest；处理 WAL/SHM；原子替换；恢复后再次验证，失败时尝试自动回滚。
+- 设置页“维护”新增“备份数据库… / 恢复数据库…”，恢复使用确认勾选，操作在后台线程执行。
 
 ### 测试
 
-- 新增 `tests/test_relocate.py` 2 项、`tests/test_integrity.py` 7 项测试。
-- 全量 51 项测试通过。
+- 新增 `tests/test_relocate.py` 2 项、`tests/test_integrity.py` 7 项、`tests/test_backup.py` 5 项测试。
+- 全量 56 项测试通过。
 
 ## 1.1.0 - 2026-11-29
 

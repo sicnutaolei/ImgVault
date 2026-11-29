@@ -375,7 +375,12 @@ class MainWindow(QMainWindow):
         if not self.root:
             self._show_empty_state()
             return
-        if self.controller.busy and self.controller.current_kind in ("pipeline", "cleanup"):
+        if self.controller.busy and self.controller.current_kind in (
+            "pipeline",
+            "cleanup",
+            "relocate",
+            "restore",
+        ):
             return
         try:
             snapshot = self._snapshot()
@@ -707,7 +712,7 @@ class MainWindow(QMainWindow):
         QMessageBox.critical(self, "清理失败", f"{code}\n{detail}")
 
     def _on_task_failed(self, op: str, detail: str) -> None:
-        if op in ("verify", "export", "materialize", "remove", "group_materialize", "group_ignore", "thumb_backfill", "relocate", "integrity"):
+        if op in ("verify", "export", "materialize", "remove", "group_materialize", "group_ignore", "thumb_backfill", "relocate", "integrity", "backup", "restore"):
             return
         self.process_page.append_log(f"任务失败：{op} {detail}")
         self._set_status("任务失败", "danger")
