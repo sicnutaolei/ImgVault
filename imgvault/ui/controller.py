@@ -11,6 +11,7 @@ from PySide6.QtCore import QObject, QThread, Signal, Slot
 from imgvault.config import PipelineConfig
 from imgvault.core.cleanup import execute_cleanup
 from imgvault.core.export import export_asset, remove_asset
+from imgvault.core.integrity import check_library
 from imgvault.core.library import materialize_asset, materialize_group
 from imgvault.core.pipeline import Pipeline, PipelineError, PipelineHooks
 from imgvault.core.repository import Repository
@@ -255,6 +256,32 @@ class _RelocateWorker(QObject):
             self.done.emit(result)
 
 
+class _IntegrityWorker(QObject):
+    progress = Signal(str, int, int, str)
+    done = Signal(object)
+    failed = Signal(str, str)
+
+    def __init__(self, root: str, cancel: threading.Event) -> None:
+        super().__init__()
+        self.root = root
+        self.cancel = cancel
+
+    @Slot()
+    def run(self) -> None:
+        try:
+            report = check_library(
+                self.root,
+                progress=lambda done, total, message: self.progress.emit(
+                    "integrity", done, total, message
+                ),
+                cancel=self.cancel,
+            )
+        except BaseException as exc:
+            self.failed.emit("integrity", repr(exc))
+        else:
+            self.done.emit(report)
+
+
 class JobController(QObject):
     busy_changed = Signal(bool)
     scan_finished = Signal(object)
@@ -448,6 +475,10 @@ class JobController(QObject):
 
     def start_relocate_library(self, plan: RelocationPlan) -> bool:
         return self._start("relocate", _RelocateWorker(plan))
+
+    def start_integrity_check(self, root: str) -> bool:
+        worker = _IntegrityWorker(root, threading.Event())
+        return self._start_with_cancel("integrity", worker)
 
     def start_verify(self, root: str, asset_id: int) -> bool:
         return self._start("verify", _AssetWorker("verify", root, asset_id))

@@ -4,6 +4,7 @@ import os
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
+    QApplication,
     QCheckBox,
     QDialog,
     QFrame,
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QVBoxLayout,
@@ -310,3 +312,52 @@ class ConfirmDialog(_DialogBase):
         if self.phrase is not None:
             ok = ok and bool(self.input and self.input.text().strip() == self.phrase)
         self.confirm_button.setEnabled(ok)
+
+
+class IntegrityDialog(_DialogBase):
+    def __init__(self, parent: QWidget | None, report: object) -> None:
+        super().__init__(parent, "完整性检查结果")
+        self.report = report
+        errors = int(getattr(report, "error_count", 0))
+        warnings = int(getattr(report, "warning_count", 0))
+        cancelled = bool(getattr(report, "cancelled", False))
+        self.add_header(
+            "库完整性检查结果",
+            f"错误 {errors} · 警告 {warnings}"
+            + (" · 检查已取消，结果不完整" if cancelled else ""),
+        )
+        meta = QLabel(
+            f"根目录：{getattr(report, 'root', '')}\n"
+            f"运行 {getattr(report, 'run_count', 0)} · "
+            f"源文件 {getattr(report, 'source_count', 0)} · "
+            f"资产 {getattr(report, 'asset_count', 0)} · "
+            f"耗时 {getattr(report, 'duration_seconds', 0):.2f} 秒"
+        )
+        meta.setObjectName("Muted")
+        meta.setWordWrap(True)
+        meta.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.root_layout.addWidget(meta)
+
+        self.text = QPlainTextEdit()
+        self.text.setObjectName("LogView")
+        self.text.setReadOnly(True)
+        self.text.setPlainText(
+            report.render_text() if hasattr(report, "render_text") else str(report)
+        )
+        self.text.setMinimumHeight(360)
+        self.root_layout.addWidget(self.text, 1)
+
+        row = QHBoxLayout()
+        copy = make_button("复制报告", "secondary")
+        copy.clicked.connect(self._copy)
+        close = make_button("关闭", "primary")
+        close.clicked.connect(self.accept)
+        row.addStretch(1)
+        row.addWidget(copy)
+        row.addWidget(close)
+        self.root_layout.addLayout(row)
+
+    def _copy(self) -> None:
+        clipboard = QApplication.clipboard()
+        if clipboard is not None:
+            clipboard.setText(self.text.toPlainText())

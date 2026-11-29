@@ -43,6 +43,7 @@ PHASE_TEXT = {
     "delta": "构建差异存储",
     "cleanup": "清理源文件",
     "thumb_backfill": "补齐缩略图",
+    "integrity": "完整性检查",
     "ready": "处理完成",
     "cancelled": "已取消",
 }

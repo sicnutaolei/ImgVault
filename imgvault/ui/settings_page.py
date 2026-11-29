@@ -25,7 +25,7 @@ from imgvault.config import PipelineConfig
 from imgvault.core.relocate import plan_relocation
 from imgvault.logging_setup import log_directory
 from imgvault.paths import vault_dir
-from imgvault.ui.dialogs import ConfirmDialog
+from imgvault.ui.dialogs import ConfirmDialog, IntegrityDialog
 from imgvault.ui.widgets import (
     Card,
     HelpIcon,
@@ -381,6 +381,18 @@ class SettingsPage(QWidget):
                     f"{getattr(payload, 'error', '未知错误')}\n"
                     "清单可能未修改；如果存在备份，可用于恢复。",
                 )
+            return
+        if op == "integrity":
+            self.integrity_button.setEnabled(True)
+            errors = int(getattr(payload, "error_count", 0))
+            warnings = int(getattr(payload, "warning_count", 0))
+            cancelled = bool(getattr(payload, "cancelled", False))
+            self.integrity_status.setText(
+                f"完整性：错误 {errors} · 警告 {warnings}"
+                + (" · 已取消" if cancelled else "")
+            )
+            set_tone(self.integrity_status, "danger" if errors else "accent")
+            IntegrityDialog(self, payload).exec()
 
     def _on_task_failed(self, op: str, detail: str) -> None:
         if op == "thumb_backfill":
@@ -392,6 +404,11 @@ class SettingsPage(QWidget):
             self.relocate_button.setEnabled(True)
             self.relocate_status.setText(f"重定位失败：{detail}")
             set_tone(self.relocate_status, "danger")
+            return
+        if op == "integrity":
+            self.integrity_button.setEnabled(True)
+            self.integrity_status.setText(f"完整性检查失败：{detail}")
+            set_tone(self.integrity_status, "danger")
 
     def _maintenance_card(self) -> QWidget:
         card = Card()
@@ -421,7 +438,48 @@ class SettingsPage(QWidget):
                 "例：D:\\Photos 移动到 E:\\Photos 后，选择 E:\\Photos 并确认；会自动备份 manifest"
             )
         )
+
+        integrity_row = QHBoxLayout()
+        integrity_row.setSpacing(8)
+        self.integrity_button = make_button("完整性检查", "secondary")
+        self.integrity_button.clicked.connect(self._run_integrity)
+        self.integrity_status = QLabel("")
+        self.integrity_status.setObjectName("Faint")
+        self.integrity_status.setWordWrap(True)
+        integrity_row.addWidget(self.integrity_button)
+        integrity_row.addWidget(self.integrity_status, 1)
+        card.body.addLayout(integrity_row)
+        card.body.addWidget(
+            helper_label(
+                "只读检查数据库、资产、delta、缩略图、sidecar/blob 与孤立文件；不会修改或删除任何数据"
+            )
+        )
         return card
+
+    def _run_integrity(self) -> None:
+        if self.main is None:
+            return
+        root = getattr(self.main, "root", "")
+        if not root:
+            self.integrity_status.setText("请先选择一个处理目录。")
+            set_tone(self.integrity_status, "warning")
+            return
+        if not (vault_dir(root) / "manifest.sqlite3").is_file():
+            self.integrity_status.setText("当前目录还没有 ImgVault 图库记录。")
+            set_tone(self.integrity_status, "warning")
+            return
+        controller = self.main.controller
+        if controller.busy:
+            self.integrity_status.setText("当前已有任务在运行，请稍后再试。")
+            set_tone(self.integrity_status, "warning")
+            return
+        if not controller.start_integrity_check(root):
+            self.integrity_status.setText("无法开始完整性检查。")
+            set_tone(self.integrity_status, "danger")
+            return
+        self.integrity_button.setEnabled(False)
+        self.integrity_status.setText("正在检查完整性…")
+        set_tone(self.integrity_status, "accent")
 
     def _relocate_library(self) -> None:
         if self.main is None:

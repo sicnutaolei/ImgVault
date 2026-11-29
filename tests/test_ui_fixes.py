@@ -310,4 +310,6 @@ def test_helper_text_and_popovers_present(tmp_path, qtbot) -> None:
     assert target._popover is not None
     assert target._popover.isVisible()
     target._popover.hide()
+    assert settings.relocate_button.text().startswith("重定位")
+    assert settings.integrity_button.text().startswith("完整性检查")
     window.close()
